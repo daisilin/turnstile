@@ -1,0 +1,12 @@
+[package]
+name = "turnstile"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "turnstile"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module"] }
+turnstile-core = { path = "../../crates/turnstile-core" }

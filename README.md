@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="Turnstile" width="300">
+</p>
+
 # Turnstile
 
 A proxy server that captures token-level data from LLM rollouts for RL training.

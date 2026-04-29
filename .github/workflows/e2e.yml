@@ -1,0 +1,21 @@
+name: E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: ./tests/e2e/run.sh
+      - name: Show sglang logs on failure
+        if: failure()
+        run: docker compose -f tests/e2e/docker-compose.yml logs --tail=100
+      - name: Cleanup
+        if: always()
+        run: docker compose -f tests/e2e/docker-compose.yml down

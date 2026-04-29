@@ -1,0 +1,29 @@
+services:
+  sglang:
+    image: lmsysorg/sglang:v0.5.10.post1-xeon
+    ports:
+      - "${SGLANG_PORT:-30000}:30000"
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    environment:
+      - PATH=/opt/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    command: >
+      python3 -m sglang.launch_server
+        --model-path Qwen/Qwen2.5-0.5B-Instruct
+        --host 0.0.0.0
+        --port 30000
+        --disable-overlap-schedule
+        --mem-fraction-static 0.5
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:30000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+volumes:
+  hf-cache:

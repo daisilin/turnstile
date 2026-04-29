@@ -4,3 +4,6 @@ members = [
     "crates/turnstile-core",
     "bindings/python",
 ]
+exclude = [
+    "tests/e2e",
+]

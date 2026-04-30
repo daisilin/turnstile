@@ -114,6 +114,98 @@ async fn training_sequences_filtered_by_group() {
 }
 
 #[tokio::test]
+async fn delete_training_sequences() {
+    let base = turnstile_url();
+    let client = reqwest::Client::new();
+
+    let chat_body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 8
+    });
+
+    // Create training data in two groups
+    let resp = client
+        .post(format!("{base}/group/delete_test/v1/chat/completions"))
+        .json(&chat_body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let resp = client
+        .post(format!("{base}/group/delete_test_other/v1/chat/completions"))
+        .json(&chat_body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 200);
+
+    // Verify both groups have sequences
+    let data: serde_json::Value = reqwest::get(format!(
+        "{base}/group/delete_test/v1/training/sequences"
+    ))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert!(
+        !data["sequences"].as_array().unwrap().is_empty(),
+        "delete_test should have sequences before delete"
+    );
+
+    let data: serde_json::Value = reqwest::get(format!(
+        "{base}/group/delete_test_other/v1/training/sequences"
+    ))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert!(
+        !data["sequences"].as_array().unwrap().is_empty(),
+        "delete_test_other should have sequences"
+    );
+
+    // DELETE the first group's sequences
+    let resp = client
+        .delete(format!("{base}/group/delete_test/v1/training/sequences"))
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 204);
+
+    // Verify the deleted group is now empty
+    let data: serde_json::Value = reqwest::get(format!(
+        "{base}/group/delete_test/v1/training/sequences"
+    ))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert!(
+        data["sequences"].as_array().unwrap().is_empty(),
+        "delete_test should have no sequences after delete"
+    );
+
+    // Verify the other group is unaffected
+    let data: serde_json::Value = reqwest::get(format!(
+        "{base}/group/delete_test_other/v1/training/sequences"
+    ))
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert!(
+        !data["sequences"].as_array().unwrap().is_empty(),
+        "delete_test_other should still have sequences"
+    );
+}
+
+#[tokio::test]
 async fn deterministic_with_temperature_zero() {
     let url = format!(
         "{}/group/temp_test_group/v1/chat/completions",

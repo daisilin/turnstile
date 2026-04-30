@@ -10,7 +10,7 @@ use axum::extract::Path;
 use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::{Router, http::StatusCode, middleware, routing::get, routing::post};
+use axum::{Router, http::StatusCode, middleware, routing::{get, post}};
 use serde::Serialize;
 
 fn backend_url() -> String {
@@ -113,7 +113,10 @@ async fn extract_group_id(
 fn api_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/chat/completions", post(chat::chat_completions))
-        .route("/v1/training/sequences", get(training::training_sequences))
+        .route(
+            "/v1/training/sequences",
+            get(training::training_sequences).delete(training::delete_training_sequences),
+        )
 }
 
 fn router(state: AppState) -> Router {

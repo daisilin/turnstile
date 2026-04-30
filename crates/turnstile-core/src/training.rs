@@ -1,4 +1,4 @@
-use axum::{Extension, Json, extract::State};
+use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde::Serialize;
 
 use crate::{AppState, GroupId, RequestRecord};
@@ -54,6 +54,18 @@ pub async fn training_sequences(
         .unwrap_or_else(|e| e.into_inner());
     let sequences = sequences_for_group(&log, &group_id.0);
     Json(TrainingSequencesResponse { sequences })
+}
+
+pub async fn delete_training_sequences(
+    State(state): State<AppState>,
+    Extension(group_id): Extension<GroupId>,
+) -> StatusCode {
+    state
+        .request_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|r| r.group_id != group_id.0);
+    StatusCode::NO_CONTENT
 }
 
 #[cfg(test)]

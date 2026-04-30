@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from turnstile.types import TrainingSequence, TrainingSequencesResponse
+
+_REPO_ROOT = Path(
+    subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=Path(__file__).parent,
+        text=True,
+    ).strip()
+)
+
+RUST_TRAINING_RS = (
+    _REPO_ROOT / "crates" / "turnstile-core" / "src" / "training.rs"
+)
+
+RUST_TO_PYTHON_TYPE = {
+    "Vec<u32>": "list[int]",
+    "Vec<f64>": "list[float]",
+    "Vec<bool>": "list[bool]",
+    "Vec<TrainingSequence>": "list[turnstile.types.TrainingSequence]",
+}
+
+
+def _parse_rust_struct_fields(source: str, struct_name: str) -> dict[str, str]:
+    pattern = (
+        r"pub struct " + re.escape(struct_name) + r"\s*\{([^}]+)\}"
+    )
+    match = re.search(pattern, source)
+    assert match, f"Rust struct {struct_name} not found in training.rs"
+    body = match.group(1)
+    fields: dict[str, str] = {}
+    for line in body.strip().splitlines():
+        field_match = re.match(r"\s*pub\s+(\w+):\s*(.+?),?\s*$", line)
+        if field_match:
+            fields[field_match.group(1)] = field_match.group(2).strip().rstrip(",")
+    return fields
+
+
+class TestTrainingSequence:
+    def test_construction(self):
+        seq = TrainingSequence(
+            tokens=[1, 2, 3, 4, 5],
+            logprobs=[-0.5, -1.2, -0.3],
+            mask=[False, False, True, True, True],
+        )
+        assert seq.tokens == [1, 2, 3, 4, 5]
+        assert seq.logprobs == [-0.5, -1.2, -0.3]
+        assert seq.mask == [False, False, True, True, True]
+
+    def test_equality(self):
+        seq_a = TrainingSequence(
+            tokens=[10, 20, 30],
+            logprobs=[-0.1, -0.2],
+            mask=[False, True, True],
+        )
+        seq_b = TrainingSequence(
+            tokens=[10, 20, 30],
+            logprobs=[-0.1, -0.2],
+            mask=[False, True, True],
+        )
+        assert seq_a == seq_b
+
+    def test_empty_sequence(self):
+        seq = TrainingSequence(tokens=[], logprobs=[], mask=[])
+        assert seq.tokens == []
+        assert seq.logprobs == []
+        assert seq.mask == []
+
+
+class TestTrainingSequencesResponse:
+    def test_construction_with_sequences(self):
+        response = TrainingSequencesResponse(
+            sequences=[
+                TrainingSequence(
+                    tokens=[1, 2, 3],
+                    logprobs=[-0.5],
+                    mask=[False, False, True],
+                ),
+                TrainingSequence(
+                    tokens=[4, 5, 6, 7],
+                    logprobs=[-0.3, -0.8],
+                    mask=[False, False, True, True],
+                ),
+            ]
+        )
+        assert len(response.sequences) == 2
+        assert response.sequences[0].tokens == [1, 2, 3]
+        assert response.sequences[1].tokens == [4, 5, 6, 7]
+
+    def test_empty_sequences(self):
+        response = TrainingSequencesResponse(sequences=[])
+        assert response.sequences == []
+
+
+class TestRustSync:
+    """Verify Python types stay in sync with the Rust struct definitions."""
+
+    def test_training_sequence_fields_match_rust(self):
+        rust_source = RUST_TRAINING_RS.read_text()
+        rust_fields = _parse_rust_struct_fields(rust_source, "TrainingSequence")
+
+        python_fields = {
+            name: str(field.annotation)
+            for name, field in TrainingSequence.model_fields.items()
+        }
+
+        assert set(rust_fields.keys()) == set(python_fields.keys()), (
+            f"Field name mismatch: rust={set(rust_fields.keys())}, "
+            f"python={set(python_fields.keys())}"
+        )
+
+        for field_name, rust_type in rust_fields.items():
+            expected_python_type = RUST_TO_PYTHON_TYPE[rust_type]
+            assert python_fields[field_name] == expected_python_type, (
+                f"Type mismatch for {field_name}: "
+                f"rust {rust_type} -> expected {expected_python_type}, "
+                f"got {python_fields[field_name]}"
+            )
+
+    def test_training_sequences_response_fields_match_rust(self):
+        rust_source = RUST_TRAINING_RS.read_text()
+        rust_fields = _parse_rust_struct_fields(
+            rust_source, "TrainingSequencesResponse"
+        )
+
+        python_fields = {
+            name: str(field.annotation)
+            for name, field in TrainingSequencesResponse.model_fields.items()
+        }
+
+        assert set(rust_fields.keys()) == set(python_fields.keys()), (
+            f"Field name mismatch: rust={set(rust_fields.keys())}, "
+            f"python={set(python_fields.keys())}"
+        )
+
+        for field_name, rust_type in rust_fields.items():
+            expected_python_type = RUST_TO_PYTHON_TYPE[rust_type]
+            assert python_fields[field_name] == expected_python_type, (
+                f"Type mismatch for {field_name}: "
+                f"rust {rust_type} -> expected {expected_python_type}, "
+                f"got {python_fields[field_name]}"
+            )

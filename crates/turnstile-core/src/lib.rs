@@ -28,13 +28,13 @@ fn model_name() -> String {
 struct GroupId(String);
 
 #[derive(Clone, Debug, Serialize)]
-struct RequestRecord {
-    group_id: String,
-    model: String,
-    input_tokens: Vec<u32>,
-    output_tokens: Vec<u32>,
-    logprobs: Vec<f64>,
-    timestamp: u64,
+pub(crate) struct RequestRecord {
+    pub(crate) group_id: String,
+    pub(crate) model: String,
+    pub(crate) input_tokens: Vec<u32>,
+    pub(crate) output_tokens: Vec<u32>,
+    pub(crate) logprobs: Vec<f64>,
+    pub(crate) timestamp: u64,
 }
 
 #[derive(Clone)]

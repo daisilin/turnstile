@@ -82,7 +82,7 @@ async fn training_sequences_filtered_by_group() {
     let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
     assert!(input_count > 0, "should have input tokens");
     assert!(output_count > 0, "should have output tokens");
-    assert_eq!(logprobs.len(), output_count);
+    assert_eq!(logprobs.len(), tokens.len());
 
     // mask should be contiguous: all false then all true
     let first_true = mask.iter().position(|m| m.as_bool() == Some(true)).unwrap();
@@ -94,9 +94,14 @@ async fn training_sequences_filtered_by_group() {
         }
     }
 
-    for lp in logprobs {
+    // input positions should have 0.0 logprobs, output positions should be <= 0.0
+    for (i, lp) in logprobs.iter().enumerate() {
         let val = lp.as_f64().expect("logprob should be a float");
-        assert!(val <= 0.0, "logprob should be <= 0, got {val}");
+        if i < first_true {
+            assert_eq!(val, 0.0, "input logprob[{i}] should be 0.0");
+        } else {
+            assert!(val <= 0.0, "output logprob[{i}] should be <= 0, got {val}");
+        }
     }
 
     let other_url = format!("{base}/group/sequence_other_group/v1/training/sequences");

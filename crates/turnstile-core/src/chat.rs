@@ -71,6 +71,13 @@ pub async fn chat_completions(
         .iter()
         .map(|(lp, _, _)| *lp)
         .collect();
+    assert_eq!(
+        logprobs.len(),
+        output_ids.len(),
+        "sglang returned {} logprobs but {} output tokens",
+        logprobs.len(),
+        output_ids.len(),
+    );
 
     let text = state.tokenizer.decode(&output_ids, true).map_err(|e| {
         eprintln!("decode error: {e}");

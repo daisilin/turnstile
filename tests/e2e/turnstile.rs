@@ -1,7 +1,16 @@
 use std::env;
+use std::io::BufRead;
 
 fn turnstile_url() -> String {
     env::var("TURNSTILE_URL").unwrap_or_else(|_| "http://localhost:8080".to_string())
+}
+
+fn parse_sse_data_lines(body: &str) -> Vec<String> {
+    body.as_bytes()
+        .lines()
+        .map(|l| l.unwrap())
+        .filter_map(|line| line.strip_prefix("data: ").map(|s| s.to_string()))
+        .collect()
 }
 
 #[tokio::test]
@@ -583,6 +592,170 @@ async fn invalid_group_id_returns_structured_error() {
             .unwrap()
             .contains("invalid group id")
     );
+}
+
+#[tokio::test]
+async fn streaming_chat_completion() {
+    let url = format!(
+        "{}/group/stream_test_group/v1/chat/completions",
+        turnstile_url()
+    );
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Say hello."}
+        ],
+        "max_tokens": 32,
+        "stream": true
+    });
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .expect("missing content-type")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        content_type.contains("text/event-stream"),
+        "content-type should be text/event-stream, got: {content_type}"
+    );
+
+    let body_text = resp.text().await.expect("failed to read response body");
+    let data_lines = parse_sse_data_lines(&body_text);
+
+    assert!(
+        data_lines.len() >= 3,
+        "should have at least 3 SSE data lines (role + content + finish), got {}",
+        data_lines.len()
+    );
+
+    // Last data line should be [DONE]
+    assert_eq!(
+        data_lines.last().unwrap(),
+        "[DONE]",
+        "stream should end with [DONE]"
+    );
+
+    // All non-DONE lines should parse as valid JSON chunks
+    let chunks: Vec<serde_json::Value> = data_lines
+        .iter()
+        .filter(|l| *l != "[DONE]")
+        .map(|l| serde_json::from_str(l).expect("SSE data should be valid JSON"))
+        .collect();
+
+    // All chunks share the same id starting with "turnstile-"
+    let id = chunks[0]["id"].as_str().expect("chunk should have id");
+    assert!(
+        id.starts_with("turnstile-"),
+        "id should start with 'turnstile-', got: {id}"
+    );
+    for chunk in &chunks {
+        assert_eq!(chunk["id"].as_str().unwrap(), id, "all chunks should share the same id");
+        assert_eq!(
+            chunk["object"].as_str().unwrap(),
+            "chat.completion.chunk",
+            "object should be chat.completion.chunk"
+        );
+    }
+
+    // First chunk should announce the assistant role
+    let first_delta = &chunks[0]["choices"][0]["delta"];
+    assert_eq!(
+        first_delta["role"].as_str().unwrap(),
+        "assistant",
+        "first chunk should have role=assistant"
+    );
+
+    // At least one middle chunk should have content
+    let content_chunks: Vec<&serde_json::Value> = chunks[1..chunks.len() - 1]
+        .iter()
+        .filter(|c| c["choices"][0]["delta"]["content"].is_string())
+        .collect();
+    assert!(
+        !content_chunks.is_empty(),
+        "should have at least one content chunk"
+    );
+
+    // Concatenated content should be non-empty
+    let full_text: String = chunks
+        .iter()
+        .filter_map(|c| c["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert!(!full_text.is_empty(), "concatenated content should not be empty");
+
+    // Last JSON chunk should have finish_reason=stop
+    let last_chunk = chunks.last().unwrap();
+    assert_eq!(
+        last_chunk["choices"][0]["finish_reason"].as_str().unwrap(),
+        "stop",
+        "last chunk should have finish_reason=stop"
+    );
+}
+
+#[tokio::test]
+async fn streaming_records_training_data() {
+    let base = turnstile_url();
+    let group = "stream_training_group";
+    let client = reqwest::Client::new();
+
+    // Send a streaming chat completion
+    let completion_url = format!("{base}/group/{group}/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 8,
+        "stream": true
+    });
+    let resp = client
+        .post(&completion_url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 200);
+    // Consume the full body to ensure the stream completes
+    let _ = resp.text().await.expect("failed to read stream body");
+
+    // Fetch training sequences — should have recorded the request
+    let sequences_url = format!("{base}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid response json");
+    let sequences = data["sequences"]
+        .as_array()
+        .expect("sequences should be an array");
+    assert!(
+        !sequences.is_empty(),
+        "streaming request should produce training sequences"
+    );
+
+    let seq = &sequences[0];
+    let tokens = seq["tokens"].as_array().expect("tokens should be array");
+    let logprobs = seq["logprobs"].as_array().expect("logprobs should be array");
+    let mask = seq["mask"].as_array().expect("mask should be array");
+
+    assert!(!tokens.is_empty());
+    assert_eq!(mask.len(), tokens.len());
+    assert_eq!(logprobs.len(), tokens.len());
+
+    let input_count = mask.iter().filter(|m| m.as_bool() == Some(false)).count();
+    let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
+    assert!(input_count > 0, "should have input tokens");
+    assert!(output_count > 0, "should have output tokens");
 }
 
 #[tokio::test]

@@ -1,16 +1,16 @@
+mod chat;
+mod sglang;
+mod training;
+
 use std::env;
 use std::sync::{Arc, Mutex};
 
-use async_openai::types::chat::{
-    ChatChoice, ChatCompletionResponseMessage, CompletionUsage, CreateChatCompletionRequest,
-    CreateChatCompletionResponse, FinishReason, Role,
-};
 use axum::extract::Path;
 use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json, Router, extract::State, http::StatusCode, middleware, routing::get, routing::post};
-use serde::{Deserialize, Serialize};
+use axum::{Router, http::StatusCode, middleware, routing::get, routing::post};
+use serde::Serialize;
 
 fn backend_url() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())
@@ -31,8 +31,9 @@ struct GroupId(String);
 struct RequestRecord {
     group_id: String,
     model: String,
-    prompt_tokens: u32,
-    completion_tokens: u32,
+    input_tokens: Vec<u32>,
+    output_tokens: Vec<u32>,
+    logprobs: Vec<f64>,
     timestamp: u64,
 }
 
@@ -109,8 +110,8 @@ async fn extract_group_id(
 
 fn api_routes() -> Router<AppState> {
     Router::new()
-        .route("/v1/chat/completions", post(chat_completions))
-        .route("/v1/training/episodes", get(training_episodes))
+        .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/training/sequences", get(training::training_sequences))
 }
 
 fn router(state: AppState) -> Router {
@@ -136,160 +137,10 @@ async fn health() -> StatusCode {
     StatusCode::OK
 }
 
-#[derive(Serialize)]
-struct TrainingEpisodesResponse {
-    episodes: Vec<serde_json::Value>,
-}
-
-async fn training_episodes(
-    State(state): State<AppState>,
-    Extension(group_id): Extension<GroupId>,
-) -> Json<TrainingEpisodesResponse> {
-    let log = state
-        .request_log
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let episodes = log
-        .iter()
-        .filter(|r| r.group_id == group_id.0)
-        .cloned()
-        .map(|r| serde_json::to_value(r).unwrap())
-        .collect();
-    Json(TrainingEpisodesResponse { episodes })
-}
-
-#[derive(Serialize)]
-struct GenerateRequest {
-    input_ids: Vec<u32>,
-    sampling_params: SamplingParams,
-}
-
-#[derive(Serialize)]
-struct SamplingParams {
-    max_new_tokens: u32,
-}
-
-#[derive(Deserialize)]
-struct GenerateResponse {
-    output_ids: Vec<u32>,
-}
-
-// async-openai response structs include fields OpenAI has deprecated (function_call,
-// system_fingerprint). They don't impl Default, so we must set them explicitly.
-#[allow(deprecated)]
-async fn chat_completions(
-    State(state): State<AppState>,
-    Extension(group_id): Extension<GroupId>,
-    Json(req): Json<CreateChatCompletionRequest>,
-) -> Result<Json<CreateChatCompletionResponse>, StatusCode> {
-    // ChatCompletionRequestMessage derives Serialize with #[serde(tag = "role")],
-    // so serializing produces the {role, content} JSON the chat template expects.
-    let messages_json = serde_json::to_value(&req.messages).map_err(|e| {
-        eprintln!("message serialization error: {e}");
-        StatusCode::BAD_REQUEST
-    })?;
-
-    let tmpl = state.chat_template.get_template("chat").map_err(|e| {
-        eprintln!("template error: {e}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    let prompt = tmpl
-        .render(minijinja::context! {
-            messages => messages_json,
-            add_generation_prompt => true,
-        })
-        .map_err(|e| {
-            eprintln!("template render error: {e}");
-            StatusCode::BAD_REQUEST
-        })?;
-
-    let encoding = state
-        .tokenizer
-        .encode(prompt.as_str(), false)
-        .map_err(|e| {
-            eprintln!("tokenize error: {e}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    let input_ids = encoding.get_ids().to_vec();
-    let input_len = input_ids.len();
-
-    let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
-
-    let gen_req = GenerateRequest {
-        input_ids,
-        sampling_params: SamplingParams { max_new_tokens },
-    };
-
-    let client = reqwest::Client::new();
-    let backend = backend_url();
-
-    let gen_resp = client
-        .post(format!("{backend}/generate"))
-        .json(&gen_req)
-        .send()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-
-    let gen_data: GenerateResponse = gen_resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-
-    let text = state.tokenizer.decode(&gen_data.output_ids, true).map_err(|e| {
-        eprintln!("decode error: {e}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    let prompt_tokens = input_len as u32;
-    let completion_tokens = gen_data.output_ids.len() as u32;
-
-    let response = CreateChatCompletionResponse {
-        id: "turnstile-0".to_string(),
-        object: "chat.completion".to_string(),
-        created: 0,
-        model: req.model.clone(),
-        choices: vec![ChatChoice {
-            index: 0,
-            message: ChatCompletionResponseMessage {
-                role: Role::Assistant,
-                content: Some(text),
-                refusal: None,
-                tool_calls: None,
-                annotations: None,
-                function_call: None,
-                audio: None,
-            },
-            finish_reason: Some(FinishReason::Stop),
-            logprobs: None,
-        }],
-        usage: Some(CompletionUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-            ..Default::default()
-        }),
-        service_tier: None,
-        system_fingerprint: None,
-    };
-
-    state
-        .request_log
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(RequestRecord {
-            group_id: group_id.0,
-            model: req.model.clone(),
-            prompt_tokens,
-            completion_tokens,
-            timestamp: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        });
-
-    Ok(Json(response))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_openai::types::chat::CreateChatCompletionRequest;
 
     const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
 

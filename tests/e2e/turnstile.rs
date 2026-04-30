@@ -39,9 +39,9 @@ async fn chat_completion() {
 }
 
 #[tokio::test]
-async fn training_episodes_filtered_by_group() {
+async fn training_sequences_filtered_by_group() {
     let base = turnstile_url();
-    let group = "episode_test_group";
+    let group = "sequence_test_group";
 
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
@@ -58,27 +58,54 @@ async fn training_episodes_filtered_by_group() {
         .expect("turnstile not reachable");
     assert_eq!(resp.status(), 200);
 
-    let episodes_url = format!("{base}/group/{group}/v1/training/episodes");
-    let resp = reqwest::get(&episodes_url)
+    let sequences_url = format!("{base}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
         .await
         .expect("turnstile not reachable");
     assert_eq!(resp.status(), 200);
 
     let data: serde_json::Value = resp.json().await.expect("invalid response json");
-    let episodes = data["episodes"].as_array().expect("episodes should be an array");
-    assert!(!episodes.is_empty(), "should have at least one episode");
-    assert_eq!(episodes[0]["group_id"], group);
+    let sequences = data["sequences"]
+        .as_array()
+        .expect("sequences should be an array");
+    assert!(!sequences.is_empty(), "should have at least one sequence");
 
-    let other_url = format!("{base}/group/other_group/v1/training/episodes");
+    let seq = &sequences[0];
+    let tokens = seq["tokens"].as_array().expect("tokens should be array");
+    let logprobs = seq["logprobs"].as_array().expect("logprobs should be array");
+    let mask = seq["mask"].as_array().expect("mask should be array");
+
+    assert!(!tokens.is_empty());
+    assert_eq!(mask.len(), tokens.len());
+
+    let input_count = mask.iter().filter(|m| m.as_bool() == Some(false)).count();
+    let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
+    assert!(input_count > 0, "should have input tokens");
+    assert!(output_count > 0, "should have output tokens");
+    assert_eq!(logprobs.len(), output_count);
+
+    // mask should be contiguous: all false then all true
+    let first_true = mask.iter().position(|m| m.as_bool() == Some(true)).unwrap();
+    for (i, m) in mask.iter().enumerate() {
+        if i < first_true {
+            assert_eq!(m.as_bool(), Some(false), "mask[{i}] should be false (input)");
+        } else {
+            assert_eq!(m.as_bool(), Some(true), "mask[{i}] should be true (output)");
+        }
+    }
+
+    for lp in logprobs {
+        let val = lp.as_f64().expect("logprob should be a float");
+        assert!(val <= 0.0, "logprob should be <= 0, got {val}");
+    }
+
+    let other_url = format!("{base}/group/sequence_other_group/v1/training/sequences");
     let resp = reqwest::get(&other_url)
         .await
         .expect("turnstile not reachable");
     let data: serde_json::Value = resp.json().await.unwrap();
-    let other_episodes = data["episodes"].as_array().unwrap();
-    assert!(
-        other_episodes.iter().all(|e| e["group_id"] != group),
-        "other group should not contain our records"
-    );
+    let other = data["sequences"].as_array().unwrap();
+    assert!(other.is_empty(), "unused group should have no sequences");
 }
 
 #[tokio::test]

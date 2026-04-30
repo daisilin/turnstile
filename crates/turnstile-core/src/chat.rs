@@ -1,0 +1,129 @@
+use async_openai::types::chat::{
+    ChatChoice, ChatCompletionResponseMessage, CompletionUsage, CreateChatCompletionRequest,
+    CreateChatCompletionResponse, FinishReason, Role,
+};
+use axum::{Extension, Json, extract::State, http::StatusCode};
+
+use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
+use crate::{AppState, GroupId, RequestRecord, backend_url};
+
+// async-openai response structs include fields OpenAI has deprecated (function_call,
+// system_fingerprint). They don't impl Default, so we must set them explicitly.
+#[allow(deprecated)]
+pub async fn chat_completions(
+    State(state): State<AppState>,
+    Extension(group_id): Extension<GroupId>,
+    Json(req): Json<CreateChatCompletionRequest>,
+) -> Result<Json<CreateChatCompletionResponse>, StatusCode> {
+    let messages_json = serde_json::to_value(&req.messages).map_err(|e| {
+        eprintln!("message serialization error: {e}");
+        StatusCode::BAD_REQUEST
+    })?;
+
+    let tmpl = state.chat_template.get_template("chat").map_err(|e| {
+        eprintln!("template error: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let prompt = tmpl
+        .render(minijinja::context! {
+            messages => messages_json,
+            add_generation_prompt => true,
+        })
+        .map_err(|e| {
+            eprintln!("template render error: {e}");
+            StatusCode::BAD_REQUEST
+        })?;
+
+    let encoding = state
+        .tokenizer
+        .encode(prompt.as_str(), false)
+        .map_err(|e| {
+            eprintln!("tokenize error: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let input_ids = encoding.get_ids().to_vec();
+    let input_len = input_ids.len();
+
+    let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
+
+    let gen_req = GenerateRequest {
+        input_ids: input_ids.clone(),
+        sampling_params: SamplingParams { max_new_tokens },
+        return_logprob: true,
+    };
+
+    let client = reqwest::Client::new();
+    let backend = backend_url();
+
+    let gen_resp = client
+        .post(format!("{backend}/generate"))
+        .json(&gen_req)
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+
+    let gen_data: GenerateResponse = gen_resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+
+    let output_ids = gen_data.output_ids;
+    let logprobs: Vec<f64> = gen_data
+        .meta_info
+        .output_token_logprobs
+        .iter()
+        .map(|(lp, _, _)| *lp)
+        .collect();
+
+    let text = state.tokenizer.decode(&output_ids, true).map_err(|e| {
+        eprintln!("decode error: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let prompt_tokens = input_len as u32;
+    let completion_tokens = output_ids.len() as u32;
+
+    let response = CreateChatCompletionResponse {
+        id: "turnstile-0".to_string(),
+        object: "chat.completion".to_string(),
+        created: 0,
+        model: req.model.clone(),
+        choices: vec![ChatChoice {
+            index: 0,
+            message: ChatCompletionResponseMessage {
+                role: Role::Assistant,
+                content: Some(text),
+                refusal: None,
+                tool_calls: None,
+                annotations: None,
+                function_call: None,
+                audio: None,
+            },
+            finish_reason: Some(FinishReason::Stop),
+            logprobs: None,
+        }],
+        usage: Some(CompletionUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+            ..Default::default()
+        }),
+        service_tier: None,
+        system_fingerprint: None,
+    };
+
+    state
+        .request_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(RequestRecord {
+            group_id: group_id.0,
+            model: req.model.clone(),
+            input_tokens: input_ids,
+            output_tokens: output_ids,
+            logprobs,
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        });
+
+    Ok(Json(response))
+}

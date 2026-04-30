@@ -1,6 +1,6 @@
 use async_openai::types::chat::{
     ChatChoice, ChatCompletionResponseMessage, CompletionUsage, CreateChatCompletionRequest,
-    CreateChatCompletionResponse, FinishReason, Role,
+    CreateChatCompletionResponse, FinishReason, Role, StopConfiguration,
 };
 use axum::{Extension, Json, extract::State, http::StatusCode};
 
@@ -46,9 +46,21 @@ pub async fn chat_completions(
 
     let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
 
+    let stop = req.stop.map(|s| match s {
+        StopConfiguration::String(s) => vec![s],
+        StopConfiguration::StringArray(v) => v,
+    });
+
     let gen_req = GenerateRequest {
         input_ids: input_ids.clone(),
-        sampling_params: SamplingParams { max_new_tokens },
+        sampling_params: SamplingParams {
+            max_new_tokens,
+            temperature: req.temperature.map(|v| v as f64),
+            top_p: req.top_p.map(|v| v as f64),
+            stop,
+            frequency_penalty: req.frequency_penalty.map(|v| v as f64),
+            presence_penalty: req.presence_penalty.map(|v| v as f64),
+        },
         return_logprob: true,
     };
 

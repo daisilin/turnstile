@@ -10,6 +10,42 @@ pub struct GenerateRequest {
 #[derive(Serialize)]
 pub struct SamplingParams {
     pub max_new_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_params_serialization_skips_none_fields() {
+        let params = SamplingParams {
+            max_new_tokens: 64,
+            temperature: Some(0.7),
+            top_p: None,
+            stop: Some(vec!["END".to_string()]),
+            frequency_penalty: None,
+            presence_penalty: Some(0.5),
+        };
+        let json = serde_json::to_value(&params).unwrap();
+
+        assert_eq!(json["max_new_tokens"], 64);
+        assert_eq!(json["temperature"], 0.7);
+        assert_eq!(json["stop"], serde_json::json!(["END"]));
+        assert_eq!(json["presence_penalty"], 0.5);
+
+        assert!(json.get("top_p").is_none());
+        assert!(json.get("frequency_penalty").is_none());
+    }
 }
 
 #[derive(Deserialize)]

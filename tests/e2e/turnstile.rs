@@ -114,6 +114,72 @@ async fn training_sequences_filtered_by_group() {
 }
 
 #[tokio::test]
+async fn deterministic_with_temperature_zero() {
+    let url = format!(
+        "{}/group/temp_test_group/v1/chat/completions",
+        turnstile_url()
+    );
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "What is 2+2? Answer with just the number."}
+        ],
+        "max_tokens": 16,
+        "temperature": 0.0
+    });
+
+    let client = reqwest::Client::new();
+
+    let resp1 = client.post(&url).json(&body).send().await.expect("request 1 failed");
+    assert_eq!(resp1.status(), 200);
+    let data1: serde_json::Value = resp1.json().await.unwrap();
+    let content1 = data1["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("missing content in response 1");
+
+    let resp2 = client.post(&url).json(&body).send().await.expect("request 2 failed");
+    assert_eq!(resp2.status(), 200);
+    let data2: serde_json::Value = resp2.json().await.unwrap();
+    let content2 = data2["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("missing content in response 2");
+
+    assert_eq!(content1, content2, "responses should be identical with temperature=0");
+}
+
+#[tokio::test]
+async fn all_sampling_params_accepted() {
+    let url = format!(
+        "{}/group/sampling_test_group/v1/chat/completions",
+        turnstile_url()
+    );
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Say hello."}
+        ],
+        "max_tokens": 16,
+        "temperature": 0.5,
+        "top_p": 0.9,
+        "frequency_penalty": 0.3,
+        "presence_penalty": 0.3,
+        "stop": ["\n"]
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("request failed");
+    assert_eq!(resp.status(), 200, "sglang should accept all sampling params");
+
+    let data: serde_json::Value = resp.json().await.expect("invalid response json");
+    assert!(data["choices"][0]["message"]["content"].is_string());
+}
+
+#[tokio::test]
 async fn invalid_group_id() {
     let url = format!(
         "{}/group/../../etc/v1/chat/completions",

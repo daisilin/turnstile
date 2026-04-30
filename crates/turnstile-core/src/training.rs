@@ -37,11 +37,11 @@ fn build_training_sequence(record: &RequestRecord) -> TrainingSequence {
 pub fn sequences_for_group(log: &[RequestRecord], group_id: &str) -> Vec<TrainingSequence> {
     let mut sequences: Vec<TrainingSequence> = Vec::new();
     for r in log.iter().filter(|r| r.group_id == group_id) {
-        let mergeable = sequences
-            .last()
-            .is_some_and(|prev| r.input_tokens.starts_with(&prev.tokens));
-        if mergeable {
-            let prev = sequences.last_mut().unwrap();
+        let merge_idx = sequences
+            .iter()
+            .position(|prev| r.input_tokens.starts_with(&prev.tokens));
+        if let Some(idx) = merge_idx {
+            let prev = &mut sequences[idx];
             let overlap_len = prev.tokens.len();
             let new_input = &r.input_tokens[overlap_len..];
             prev.tokens.extend_from_slice(new_input);
@@ -210,6 +210,73 @@ mod tests {
         assert_eq!(
             seqs[0].logprobs,
             vec![0.0, 0.0, 0.0, -0.4, -0.5, 0.0, 0.0, -0.8, -0.9]
+        );
+    }
+
+    #[test]
+    fn interleaved_conversations_merge_independently() {
+        let log = vec![
+            // A turn 1: input [1,2,3], output [4,5]
+            RequestRecord {
+                group_id: "g".into(),
+                model: "test".into(),
+                input_tokens: vec![1, 2, 3],
+                output_tokens: vec![4, 5],
+                logprobs: vec![-0.4, -0.5],
+                timestamp: 0,
+            },
+            // B turn 1: input [10,20,30], output [40,50]
+            RequestRecord {
+                group_id: "g".into(),
+                model: "test".into(),
+                input_tokens: vec![10, 20, 30],
+                output_tokens: vec![40, 50],
+                logprobs: vec![-0.1, -0.2],
+                timestamp: 1,
+            },
+            // A turn 2: extends A1 (prefix = A1's full tokens [1,2,3,4,5])
+            RequestRecord {
+                group_id: "g".into(),
+                model: "test".into(),
+                input_tokens: vec![1, 2, 3, 4, 5, 6, 7],
+                output_tokens: vec![8, 9],
+                logprobs: vec![-0.8, -0.9],
+                timestamp: 2,
+            },
+            // B turn 2: extends B1 (prefix = B1's full tokens [10,20,30,40,50])
+            RequestRecord {
+                group_id: "g".into(),
+                model: "test".into(),
+                input_tokens: vec![10, 20, 30, 40, 50, 60, 70],
+                output_tokens: vec![80, 90],
+                logprobs: vec![-0.3, -0.4],
+                timestamp: 3,
+            },
+        ];
+
+        let seqs = sequences_for_group(&log, "g");
+        assert_eq!(seqs.len(), 2, "should merge into 2 sequences, got {}", seqs.len());
+
+        // Sequence A: merged from A1 + A2
+        assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(
+            seqs[0].mask,
+            vec![false, false, false, true, true, false, false, true, true]
+        );
+        assert_eq!(
+            seqs[0].logprobs,
+            vec![0.0, 0.0, 0.0, -0.4, -0.5, 0.0, 0.0, -0.8, -0.9]
+        );
+
+        // Sequence B: merged from B1 + B2
+        assert_eq!(seqs[1].tokens, vec![10, 20, 30, 40, 50, 60, 70, 80, 90]);
+        assert_eq!(
+            seqs[1].mask,
+            vec![false, false, false, true, true, false, false, true, true]
+        );
+        assert_eq!(
+            seqs[1].logprobs,
+            vec![0.0, 0.0, 0.0, -0.1, -0.2, 0.0, 0.0, -0.3, -0.4]
         );
     }
 

@@ -242,6 +242,144 @@ async fn multi_turn_merges_into_single_sequence() {
 }
 
 #[tokio::test]
+async fn interleaved_conversations_produce_separate_sequences() {
+    let base = turnstile_url();
+    let group = "interleaved_conv_group";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base}/group/{group}/v1/chat/completions");
+
+    // A1: conversation A, turn 1
+    let a1_body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "What is the capital of France?"}
+        ],
+        "max_tokens": 8
+    });
+    let a1_resp = client
+        .post(&completion_url)
+        .json(&a1_body)
+        .send()
+        .await
+        .expect("A1 failed");
+    assert_eq!(a1_resp.status(), 200);
+    let a1_data: serde_json::Value = a1_resp.json().await.expect("invalid A1 json");
+    let a1_assistant = a1_data["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in A1")
+        .to_string();
+
+    // B1: conversation B, turn 1 (different content from A)
+    let b1_body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a math tutor."},
+            {"role": "user", "content": "What is 7 times 8?"}
+        ],
+        "max_tokens": 8
+    });
+    let b1_resp = client
+        .post(&completion_url)
+        .json(&b1_body)
+        .send()
+        .await
+        .expect("B1 failed");
+    assert_eq!(b1_resp.status(), 200);
+    let b1_data: serde_json::Value = b1_resp.json().await.expect("invalid B1 json");
+    let b1_assistant = b1_data["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in B1")
+        .to_string();
+
+    // A2: conversation A, turn 2 (continues A1)
+    let a2_body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "What is the capital of France?"},
+            {"role": "assistant", "content": a1_assistant},
+            {"role": "user", "content": "And what about Germany?"}
+        ],
+        "max_tokens": 8
+    });
+    let a2_resp = client
+        .post(&completion_url)
+        .json(&a2_body)
+        .send()
+        .await
+        .expect("A2 failed");
+    assert_eq!(a2_resp.status(), 200);
+
+    // B2: conversation B, turn 2 (continues B1)
+    let b2_body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a math tutor."},
+            {"role": "user", "content": "What is 7 times 8?"},
+            {"role": "assistant", "content": b1_assistant},
+            {"role": "user", "content": "And 9 times 6?"}
+        ],
+        "max_tokens": 8
+    });
+    let b2_resp = client
+        .post(&completion_url)
+        .json(&b2_body)
+        .send()
+        .await
+        .expect("B2 failed");
+    assert_eq!(b2_resp.status(), 200);
+
+    // Fetch training sequences — should be exactly 2 (one per conversation)
+    let sequences_url = format!("{base}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = data["sequences"]
+        .as_array()
+        .expect("sequences should be an array");
+    assert_eq!(
+        sequences.len(),
+        2,
+        "two interleaved conversations should produce 2 merged sequences, got {}",
+        sequences.len()
+    );
+
+    // Each sequence should have two output regions (two turns merged)
+    for (i, seq) in sequences.iter().enumerate() {
+        let mask = seq["mask"].as_array().expect("mask should be array");
+        let tokens = seq["tokens"].as_array().expect("tokens should be array");
+        let logprobs = seq["logprobs"].as_array().expect("logprobs should be array");
+
+        assert_eq!(mask.len(), tokens.len());
+        assert_eq!(logprobs.len(), tokens.len());
+
+        let first_true = mask
+            .iter()
+            .position(|m| m.as_bool() == Some(true))
+            .unwrap_or_else(|| panic!("sequence {i} should have output tokens"));
+        let false_after_first_output = mask[first_true..]
+            .iter()
+            .position(|m| m.as_bool() == Some(false));
+        assert!(
+            false_after_first_output.is_some(),
+            "sequence {i} should have a gap (user turn) between two output regions"
+        );
+        let gap_start = first_true + false_after_first_output.unwrap();
+        let second_true = mask[gap_start..]
+            .iter()
+            .position(|m| m.as_bool() == Some(true));
+        assert!(
+            second_true.is_some(),
+            "sequence {i} should have a second output region after the gap"
+        );
+    }
+}
+
+#[tokio::test]
 async fn delete_training_sequences() {
     let base = turnstile_url();
     let client = reqwest::Client::new();

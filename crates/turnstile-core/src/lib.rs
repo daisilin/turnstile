@@ -1,10 +1,11 @@
 use std::env;
+use std::sync::Arc;
 
 use async_openai::types::chat::{
     ChatChoice, ChatCompletionResponseMessage, CompletionUsage, CreateChatCompletionRequest,
     CreateChatCompletionResponse, FinishReason, Role,
 };
-use axum::{Json, Router, http::StatusCode, routing::get, routing::post};
+use axum::{Json, Router, extract::State, http::StatusCode, routing::get, routing::post};
 use serde::{Deserialize, Serialize};
 
 fn backend_url() -> String {
@@ -15,18 +16,74 @@ fn listen_addr() -> String {
     env::var("TURNSTILE_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string())
 }
 
-pub fn router() -> Router {
+fn model_name() -> String {
+    env::var("MODEL_NAME").expect("MODEL_NAME must be set")
+}
+
+#[derive(Clone)]
+struct AppState {
+    tokenizer: Arc<tokenizers::Tokenizer>,
+    chat_template: Arc<minijinja::Environment<'static>>,
+}
+
+fn load_hf_chat_template(model: &str) -> String {
+    let api = hf_hub::api::sync::Api::new().expect("failed to create HF Hub API");
+    let repo = api.model(model.to_string());
+    let config_path = repo
+        .get("tokenizer_config.json")
+        .expect("failed to download tokenizer_config.json");
+    let config_str =
+        std::fs::read_to_string(&config_path).expect("failed to read tokenizer_config.json");
+    let config: serde_json::Value =
+        serde_json::from_str(&config_str).expect("invalid tokenizer_config.json");
+    config["chat_template"]
+        .as_str()
+        .expect("chat_template not found in tokenizer_config.json")
+        .to_string()
+}
+
+fn load_hf_model(model: &str) -> AppState {
+    eprintln!("loading tokenizer for {model}...");
+
+    let tokenizer = tokenizers::Tokenizer::from_pretrained(model, None)
+        .expect("failed to load tokenizer");
+
+    let template_str = load_hf_chat_template(model);
+
+    let mut env = minijinja::Environment::new();
+    env.add_function(
+        "raise_exception",
+        |msg: String| -> Result<String, minijinja::Error> {
+            Err(minijinja::Error::new(
+                minijinja::ErrorKind::InvalidOperation,
+                msg,
+            ))
+        },
+    );
+    env.add_template_owned("chat".to_string(), template_str)
+        .expect("failed to compile chat template");
+
+    AppState {
+        tokenizer: Arc::new(tokenizer),
+        chat_template: Arc::new(env),
+    }
+}
+
+fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/training/episodes", get(training_episodes))
+        .with_state(state)
 }
 
 pub async fn serve() {
+    let model = model_name();
+    let state = load_hf_model(&model);
     let addr = listen_addr();
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     eprintln!("turnstile listening on {addr}");
-    axum::serve(listener, router()).await.unwrap();
+    axum::serve(listener, router(state)).await.unwrap();
 }
 
 async fn health() -> StatusCode {
@@ -54,7 +111,6 @@ struct SamplingParams {
 }
 
 #[derive(Deserialize)]
-#[allow(dead_code)]
 struct GenerateResponse {
     output_ids: Vec<u32>,
 }
@@ -63,17 +119,49 @@ struct GenerateResponse {
 // system_fingerprint). They don't impl Default, so we must set them explicitly.
 #[allow(deprecated)]
 async fn chat_completions(
+    State(state): State<AppState>,
     Json(req): Json<CreateChatCompletionRequest>,
 ) -> Result<Json<CreateChatCompletionResponse>, StatusCode> {
-    let client = reqwest::Client::new();
-    let backend = backend_url();
+    // ChatCompletionRequestMessage derives Serialize with #[serde(tag = "role")],
+    // so serializing produces the {role, content} JSON the chat template expects.
+    let messages_json = serde_json::to_value(&req.messages).map_err(|e| {
+        eprintln!("message serialization error: {e}");
+        StatusCode::BAD_REQUEST
+    })?;
+
+    let tmpl = state.chat_template.get_template("chat").map_err(|e| {
+        eprintln!("template error: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let prompt = tmpl
+        .render(minijinja::context! {
+            messages => messages_json,
+            add_generation_prompt => true,
+        })
+        .map_err(|e| {
+            eprintln!("template render error: {e}");
+            StatusCode::BAD_REQUEST
+        })?;
+
+    let encoding = state
+        .tokenizer
+        .encode(prompt.as_str(), false)
+        .map_err(|e| {
+            eprintln!("tokenize error: {e}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    let input_ids = encoding.get_ids().to_vec();
+    let input_len = input_ids.len();
+
+    let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
 
     let gen_req = GenerateRequest {
-        input_ids: vec![1, 2, 3],
-        sampling_params: SamplingParams {
-            max_new_tokens: req.max_completion_tokens.unwrap_or(32),
-        },
+        input_ids,
+        sampling_params: SamplingParams { max_new_tokens },
     };
+
+    let client = reqwest::Client::new();
+    let backend = backend_url();
 
     let gen_resp = client
         .post(format!("{backend}/generate"))
@@ -82,7 +170,15 @@ async fn chat_completions(
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
 
-    let _gen_data: GenerateResponse = gen_resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let gen_data: GenerateResponse = gen_resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+
+    let text = state.tokenizer.decode(&gen_data.output_ids, true).map_err(|e| {
+        eprintln!("decode error: {e}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let prompt_tokens = input_len as u32;
+    let completion_tokens = gen_data.output_ids.len() as u32;
 
     let response = CreateChatCompletionResponse {
         id: "turnstile-0".to_string(),
@@ -93,7 +189,7 @@ async fn chat_completions(
             index: 0,
             message: ChatCompletionResponseMessage {
                 role: Role::Assistant,
-                content: Some("Hello! How can I help you today?".to_string()),
+                content: Some(text),
                 refusal: None,
                 tool_calls: None,
                 annotations: None,
@@ -104,9 +200,9 @@ async fn chat_completions(
             logprobs: None,
         }],
         usage: Some(CompletionUsage {
-            prompt_tokens: 3,
-            completion_tokens: 8,
-            total_tokens: 11,
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
             ..Default::default()
         }),
         service_tier: None,
@@ -114,4 +210,86 @@ async fn chat_completions(
     };
 
     Ok(Json(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
+
+    #[test]
+    fn load_tokenizer_and_template() {
+        let state = load_hf_model(MODEL);
+        state
+            .chat_template
+            .get_template("chat")
+            .expect("chat template should be loaded");
+    }
+
+    #[test]
+    fn render_chat_template() {
+        let state = load_hf_model(MODEL);
+        let messages = serde_json::json!([
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Hello"}
+        ]);
+        let tmpl = state.chat_template.get_template("chat").unwrap();
+        let prompt = tmpl
+            .render(minijinja::context! {
+                messages => messages,
+                add_generation_prompt => true,
+            })
+            .unwrap();
+        assert_eq!(
+            prompt,
+            "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"
+        );
+    }
+
+    #[test]
+    fn tokenize_roundtrip() {
+        let state = load_hf_model(MODEL);
+        let text = "Hello, world!";
+        let encoding = state.tokenizer.encode(text, false).unwrap();
+        let ids = encoding.get_ids();
+        assert!(!ids.is_empty());
+        let decoded = state.tokenizer.decode(ids, true).unwrap();
+        assert_eq!(decoded, text);
+    }
+
+    #[test]
+    fn deserialize_chat_request() {
+        let json = serde_json::json!({
+            "model": "Qwen/Qwen2.5-0.5B-Instruct",
+            "messages": [
+                {"role": "user", "content": "Hi"}
+            ],
+            "max_tokens": 32
+        });
+        let req: CreateChatCompletionRequest =
+            serde_json::from_value(json).expect("should deserialize");
+        assert_eq!(req.model, "Qwen/Qwen2.5-0.5B-Instruct");
+        assert_eq!(req.messages.len(), 1);
+    }
+
+    #[test]
+    fn serialize_messages_for_template() {
+        let json = serde_json::json!({
+            "model": "test",
+            "messages": [
+                {"role": "system", "content": "Be helpful."},
+                {"role": "user", "content": "Hi"}
+            ]
+        });
+        let req: CreateChatCompletionRequest = serde_json::from_value(json).unwrap();
+        let serialized = serde_json::to_value(&req.messages).unwrap();
+        assert_eq!(
+            serialized,
+            serde_json::json!([
+                {"role": "system", "content": "Be helpful."},
+                {"role": "user", "content": "Hi"}
+            ])
+        );
+    }
 }

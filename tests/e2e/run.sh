@@ -29,7 +29,7 @@ start_turnstile() {
     cargo build -p turnstile-core --manifest-path "$REPO_ROOT/Cargo.toml"
 
     echo "==> Starting turnstile..."
-    BACKEND_URL="http://localhost:30000" "$REPO_ROOT/target/debug/turnstile-core" &
+    MODEL_NAME="Qwen/Qwen2.5-0.5B-Instruct" BACKEND_URL="http://localhost:30000" "$REPO_ROOT/target/debug/turnstile-core" &
     echo $! > "$PID_FILE"
 
     for i in $(seq 1 30); do

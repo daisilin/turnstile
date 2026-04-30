@@ -69,6 +69,13 @@ pub async fn training_sequences(
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let sequences = sequences_for_group(&log, &group_id.0);
+
+    tracing::info!(
+        group_id = %group_id.0,
+        sequence_count = sequences.len(),
+        "training sequences retrieved"
+    );
+
     Json(TrainingSequencesResponse { sequences })
 }
 

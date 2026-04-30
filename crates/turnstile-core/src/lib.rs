@@ -12,6 +12,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Router, http::StatusCode, middleware, routing::{get, post}};
 use serde::Serialize;
+use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
+use tracing::{Instrument, Level};
 
 fn backend_url() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())
@@ -62,7 +64,7 @@ fn load_hf_chat_template(model: &str) -> String {
 }
 
 fn load_hf_model(model: &str) -> AppState {
-    eprintln!("loading tokenizer for {model}...");
+    tracing::info!("loading tokenizer for {model}...");
 
     let tokenizer = tokenizers::Tokenizer::from_pretrained(model, None)
         .expect("failed to load tokenizer");
@@ -103,11 +105,13 @@ async fn extract_group_id(
     next: Next,
 ) -> Response {
     if !is_valid_group_id(&group_id) {
+        tracing::warn!(group_id = %group_id, "rejected invalid group_id");
         return error::AppError::BadRequest(format!("invalid group id: {group_id}"))
             .into_response();
     }
+    let span = tracing::info_span!("group_request", group_id = %group_id);
     request.extensions_mut().insert(GroupId(group_id));
-    next.run(request).await
+    next.run(request).instrument(span).await
 }
 
 fn api_routes() -> Router<AppState> {
@@ -127,14 +131,26 @@ fn router(state: AppState) -> Router {
             api_routes().layer(middleware::from_fn(extract_group_id)),
         )
         .with_state(state)
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+        )
 }
 
 pub async fn serve() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
     let model = model_name();
     let state = load_hf_model(&model);
     let addr = listen_addr();
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-    eprintln!("turnstile listening on {addr}");
+    tracing::info!("turnstile listening on {addr}");
     axum::serve(listener, router(state)).await.unwrap();
 }
 

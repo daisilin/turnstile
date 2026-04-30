@@ -35,7 +35,7 @@ impl fmt::Display for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        eprintln!("{self}");
+        tracing::error!("{self}");
 
         let (status, type_str, message) = match self {
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "bad_request", msg),

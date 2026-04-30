@@ -11,13 +11,20 @@ services:
       - hf-cache:/root/.cache/huggingface
     environment:
       - PATH=/opt/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    command: >
-      python3 -m sglang.launch_server
-        --model-path Qwen/Qwen2.5-0.5B-Instruct
-        --host 0.0.0.0
-        --port 30000
-        --disable-overlap-schedule
-        --mem-fraction-static 0.5
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        MODEL_DIR=/root/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B-Instruct
+        if [ -d "$$MODEL_DIR" ] && ! find "$$MODEL_DIR" -name '*.safetensors' -print -quit 2>/dev/null | grep -q .; then
+          echo "Clearing corrupt HF cache (metadata exists but no weight files)"
+          rm -rf "$$MODEL_DIR"
+        fi
+        exec python3 -m sglang.launch_server \
+          --model-path Qwen/Qwen2.5-0.5B-Instruct \
+          --host 0.0.0.0 \
+          --port 30000 \
+          --disable-overlap-schedule \
+          --mem-fraction-static 0.5
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:30000/health"]
       interval: 5s

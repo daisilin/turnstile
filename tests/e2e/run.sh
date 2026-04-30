@@ -14,26 +14,52 @@ cleanup() {
 }
 
 do_down() {
+    local exit_code=$?
     cleanup
+    if [[ $exit_code -ne 0 ]]; then
+        echo "==> sglang logs (last 500 lines):"
+        docker compose -f "$COMPOSE_FILE" logs --tail=500 2>/dev/null || true
+    fi
     docker compose -f "$COMPOSE_FILE" down
 }
 
 do_up() {
     echo "==> Starting sglang..."
-    docker compose -f "$COMPOSE_FILE" up -d --wait
-    echo "==> sglang is healthy."
+    docker compose -f "$COMPOSE_FILE" up -d
+
+    docker compose -f "$COMPOSE_FILE" logs --follow &
+    local logs_pid=$!
+
+    echo "==> Waiting for sglang to become healthy..."
+    for i in $(seq 1 120); do
+        if curl -sf http://localhost:${SGLANG_PORT:-30000}/health >/dev/null 2>&1; then
+            kill "$logs_pid" 2>/dev/null || true
+            wait "$logs_pid" 2>/dev/null || true
+            echo "==> sglang is healthy."
+            return
+        fi
+        sleep 5
+    done
+
+    kill "$logs_pid" 2>/dev/null || true
+    wait "$logs_pid" 2>/dev/null || true
+    echo "==> ERROR: sglang did not become healthy within 600s"
+    exit 1
 }
 
 start_turnstile() {
     echo "==> Building turnstile..."
     cargo build -p turnstile-core --manifest-path "$REPO_ROOT/Cargo.toml"
 
+    local listen_addr="${TURNSTILE_LISTEN_ADDR:-0.0.0.0:8080}"
+    local port="${listen_addr##*:}"
+
     echo "==> Starting turnstile..."
     MODEL_NAME="Qwen/Qwen2.5-0.5B-Instruct" BACKEND_URL="http://localhost:30000" "$REPO_ROOT/target/debug/turnstile-core" &
     echo $! > "$PID_FILE"
 
     for i in $(seq 1 30); do
-        if curl -sf http://localhost:8080/health >/dev/null 2>&1; then
+        if curl -sf "http://localhost:${port}/health" >/dev/null 2>&1; then
             echo "==> turnstile is healthy."
             return
         fi

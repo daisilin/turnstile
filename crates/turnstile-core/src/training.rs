@@ -3,11 +3,8 @@ use serde::Serialize;
 
 use crate::{AppState, GroupId, RequestRecord};
 
-/// A single training sequence combining prompt and completion tokens.
-/// `tokens` is the full concatenation of input and output token IDs.
-/// `mask` marks which positions are output tokens (true) vs input (false).
-/// This flat layout lets us later merge multiple request/response turns
-/// into one contiguous training sequence.
+/// A contiguous training sequence spanning one or more conversation turns.
+/// Multi-turn conversations whose input prefixes overlap are merged automatically.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct TrainingSequence {
     pub tokens: Vec<u32>,
@@ -38,10 +35,29 @@ fn build_training_sequence(record: &RequestRecord) -> TrainingSequence {
 }
 
 pub fn sequences_for_group(log: &[RequestRecord], group_id: &str) -> Vec<TrainingSequence> {
-    log.iter()
-        .filter(|r| r.group_id == group_id)
-        .map(build_training_sequence)
-        .collect()
+    let mut sequences: Vec<TrainingSequence> = Vec::new();
+    for r in log.iter().filter(|r| r.group_id == group_id) {
+        let mergeable = sequences
+            .last()
+            .is_some_and(|prev| r.input_tokens.starts_with(&prev.tokens));
+        if mergeable {
+            let prev = sequences.last_mut().unwrap();
+            let overlap_len = prev.tokens.len();
+            let new_input = &r.input_tokens[overlap_len..];
+            prev.tokens.extend_from_slice(new_input);
+            prev.logprobs
+                .extend(std::iter::repeat_n(0.0, new_input.len()));
+            prev.mask
+                .extend(std::iter::repeat_n(false, new_input.len()));
+            prev.tokens.extend_from_slice(&r.output_tokens);
+            prev.logprobs.extend_from_slice(&r.logprobs);
+            prev.mask
+                .extend(std::iter::repeat_n(true, r.output_tokens.len()));
+        } else {
+            sequences.push(build_training_sequence(r));
+        }
+    }
+    sequences
 }
 
 pub async fn training_sequences(
@@ -154,5 +170,64 @@ mod tests {
             timestamp: 0,
         }];
         assert!(sequences_for_group(&log, "nonexistent").is_empty());
+    }
+
+    #[test]
+    fn merges_overlapping_turns() {
+        let log = vec![
+            RequestRecord {
+                group_id: "a".into(),
+                model: "test".into(),
+                input_tokens: vec![1, 2, 3],
+                output_tokens: vec![4, 5],
+                logprobs: vec![-0.4, -0.5],
+                timestamp: 0,
+            },
+            RequestRecord {
+                group_id: "a".into(),
+                model: "test".into(),
+                input_tokens: vec![1, 2, 3, 4, 5, 6, 7],
+                output_tokens: vec![8, 9],
+                logprobs: vec![-0.8, -0.9],
+                timestamp: 1,
+            },
+        ];
+
+        let seqs = sequences_for_group(&log, "a");
+        assert_eq!(seqs.len(), 1);
+        assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(
+            seqs[0].mask,
+            vec![false, false, false, true, true, false, false, true, true]
+        );
+        assert_eq!(
+            seqs[0].logprobs,
+            vec![0.0, 0.0, 0.0, -0.4, -0.5, 0.0, 0.0, -0.8, -0.9]
+        );
+    }
+
+    #[test]
+    fn non_overlapping_turns_stay_separate() {
+        let log = vec![
+            RequestRecord {
+                group_id: "a".into(),
+                model: "test".into(),
+                input_tokens: vec![1, 2],
+                output_tokens: vec![3],
+                logprobs: vec![-0.3],
+                timestamp: 0,
+            },
+            RequestRecord {
+                group_id: "a".into(),
+                model: "test".into(),
+                input_tokens: vec![10, 20],
+                output_tokens: vec![30],
+                logprobs: vec![-0.1],
+                timestamp: 1,
+            },
+        ];
+
+        let seqs = sequences_for_group(&log, "a");
+        assert_eq!(seqs.len(), 2);
     }
 }

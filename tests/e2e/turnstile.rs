@@ -141,6 +141,107 @@ async fn training_sequences_filtered_by_group() {
 }
 
 #[tokio::test]
+async fn multi_turn_merges_into_single_sequence() {
+    let base = turnstile_url();
+    let group = "multi_turn_merge_group";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base}/group/{group}/v1/chat/completions");
+
+    // Turn 1: system + user message
+    let body1 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Hello"}
+        ],
+        "max_tokens": 8
+    });
+    let resp1 = client
+        .post(&completion_url)
+        .json(&body1)
+        .send()
+        .await
+        .expect("turn 1 failed");
+    assert_eq!(resp1.status(), 200);
+    let data1: serde_json::Value = resp1.json().await.expect("invalid turn 1 json");
+    let assistant_text = data1["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in turn 1")
+        .to_string();
+
+    // Turn 2: same conversation history + new user message
+    let body2 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "Thanks"}
+        ],
+        "max_tokens": 8
+    });
+    let resp2 = client
+        .post(&completion_url)
+        .json(&body2)
+        .send()
+        .await
+        .expect("turn 2 failed");
+    assert_eq!(resp2.status(), 200);
+
+    // Fetch training sequences — should be merged into exactly 1
+    let sequences_url = format!("{base}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = data["sequences"]
+        .as_array()
+        .expect("sequences should be an array");
+    assert_eq!(
+        sequences.len(),
+        1,
+        "two continuation turns should merge into one sequence, got {}",
+        sequences.len()
+    );
+
+    let seq = &sequences[0];
+    let tokens = seq["tokens"].as_array().expect("tokens should be array");
+    let logprobs = seq["logprobs"].as_array().expect("logprobs should be array");
+    let mask = seq["mask"].as_array().expect("mask should be array");
+
+    assert_eq!(mask.len(), tokens.len());
+
+    // logprobs has the same length as tokens (0.0 for input positions)
+    assert_eq!(logprobs.len(), tokens.len());
+
+    // Mask should have two separate true-regions (one per model turn),
+    // separated by a false-region (the second user message tokens).
+    let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
+    assert!(output_count > 0, "should have output tokens");
+
+    // Find the boundary between the two output regions: there must be at least
+    // one false after the first true (the new user turn between model outputs).
+    let first_true = mask.iter().position(|m| m.as_bool() == Some(true)).unwrap();
+    let false_after_first_output = mask[first_true..]
+        .iter()
+        .position(|m| m.as_bool() == Some(false));
+    assert!(
+        false_after_first_output.is_some(),
+        "mask should have a false region (user turn) between two output regions"
+    );
+    let gap_start = first_true + false_after_first_output.unwrap();
+    let second_true = mask[gap_start..]
+        .iter()
+        .position(|m| m.as_bool() == Some(true));
+    assert!(
+        second_true.is_some(),
+        "mask should have a second output region after the gap"
+    );
+}
+
+#[tokio::test]
 async fn delete_training_sequences() {
     let base = turnstile_url();
     let client = reqwest::Client::new();

@@ -1,11 +1,15 @@
 use std::env;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_openai::types::chat::{
     ChatChoice, ChatCompletionResponseMessage, CompletionUsage, CreateChatCompletionRequest,
     CreateChatCompletionResponse, FinishReason, Role,
 };
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get, routing::post};
+use axum::extract::Path;
+use axum::http::Request;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json, Router, extract::State, http::StatusCode, middleware, routing::get, routing::post};
 use serde::{Deserialize, Serialize};
 
 fn backend_url() -> String {
@@ -20,10 +24,23 @@ fn model_name() -> String {
     env::var("MODEL_NAME").expect("MODEL_NAME must be set")
 }
 
+#[derive(Clone, Debug)]
+struct GroupId(String);
+
+#[derive(Clone, Debug, Serialize)]
+struct RequestRecord {
+    group_id: String,
+    model: String,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    timestamp: u64,
+}
+
 #[derive(Clone)]
 struct AppState {
     tokenizer: Arc<tokenizers::Tokenizer>,
     chat_template: Arc<minijinja::Environment<'static>>,
+    request_log: Arc<Mutex<Vec<RequestRecord>>>,
 }
 
 fn load_hf_chat_template(model: &str) -> String {
@@ -66,14 +83,43 @@ fn load_hf_model(model: &str) -> AppState {
     AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
+        request_log: Arc::new(Mutex::new(Vec::new())),
     }
+}
+
+fn is_valid_group_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+async fn extract_group_id(
+    Path(group_id): Path<String>,
+    mut request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if !is_valid_group_id(&group_id) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    request.extensions_mut().insert(GroupId(group_id));
+    next.run(request).await
+}
+
+fn api_routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/training/episodes", get(training_episodes))
 }
 
 fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/v1/chat/completions", post(chat_completions))
-        .route("/v1/training/episodes", get(training_episodes))
+        .nest(
+            "/group/{group_id}",
+            api_routes().layer(middleware::from_fn(extract_group_id)),
+        )
         .with_state(state)
 }
 
@@ -95,8 +141,21 @@ struct TrainingEpisodesResponse {
     episodes: Vec<serde_json::Value>,
 }
 
-async fn training_episodes() -> Json<TrainingEpisodesResponse> {
-    Json(TrainingEpisodesResponse { episodes: vec![] })
+async fn training_episodes(
+    State(state): State<AppState>,
+    Extension(group_id): Extension<GroupId>,
+) -> Json<TrainingEpisodesResponse> {
+    let log = state
+        .request_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let episodes = log
+        .iter()
+        .filter(|r| r.group_id == group_id.0)
+        .cloned()
+        .map(|r| serde_json::to_value(r).unwrap())
+        .collect();
+    Json(TrainingEpisodesResponse { episodes })
 }
 
 #[derive(Serialize)]
@@ -120,6 +179,7 @@ struct GenerateResponse {
 #[allow(deprecated)]
 async fn chat_completions(
     State(state): State<AppState>,
+    Extension(group_id): Extension<GroupId>,
     Json(req): Json<CreateChatCompletionRequest>,
 ) -> Result<Json<CreateChatCompletionResponse>, StatusCode> {
     // ChatCompletionRequestMessage derives Serialize with #[serde(tag = "role")],
@@ -209,6 +269,21 @@ async fn chat_completions(
         system_fingerprint: None,
     };
 
+    state
+        .request_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(RequestRecord {
+            group_id: group_id.0,
+            model: req.model.clone(),
+            prompt_tokens,
+            completion_tokens,
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        });
+
     Ok(Json(response))
 }
 
@@ -271,6 +346,18 @@ mod tests {
             serde_json::from_value(json).expect("should deserialize");
         assert_eq!(req.model, "Qwen/Qwen2.5-0.5B-Instruct");
         assert_eq!(req.messages.len(), 1);
+    }
+
+    #[test]
+    fn valid_group_ids() {
+        assert!(is_valid_group_id("my_experiment_42"));
+        assert!(is_valid_group_id("run-001.test"));
+        assert!(is_valid_group_id("a"));
+        assert!(!is_valid_group_id(""));
+        assert!(!is_valid_group_id("../etc"));
+        assert!(!is_valid_group_id("has spaces"));
+        assert!(!is_valid_group_id("has/slash"));
+        assert!(!is_valid_group_id(&"a".repeat(129)));
     }
 
     #[test]

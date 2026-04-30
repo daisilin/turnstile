@@ -96,9 +96,12 @@ pub async fn chat_completions(
     let completion_tokens = output_ids.len() as u32;
 
     let response = CreateChatCompletionResponse {
-        id: "turnstile-0".to_string(),
+        id: format!("turnstile-{}", uuid::Uuid::new_v4()),
         object: "chat.completion".to_string(),
-        created: 0,
+        created: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as u32,
         model: req.model.clone(),
         choices: vec![ChatChoice {
             index: 0,

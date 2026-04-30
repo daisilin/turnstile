@@ -26,7 +26,9 @@ async fn chat_completion() {
         "max_tokens": 32
     });
 
-    let resp = reqwest::Client::new()
+    let client = reqwest::Client::new();
+
+    let resp = client
         .post(&url)
         .json(&body)
         .send()
@@ -36,6 +38,31 @@ async fn chat_completion() {
 
     let data: serde_json::Value = resp.json().await.expect("invalid response json");
     assert!(data["choices"][0]["message"]["content"].is_string());
+
+    let id1 = data["id"].as_str().expect("id should be a string");
+    assert!(
+        id1.starts_with("turnstile-"),
+        "id should start with 'turnstile-', got: {id1}"
+    );
+    assert_ne!(id1, "turnstile-0", "id should not be the hardcoded default");
+
+    let created = data["created"].as_u64().expect("created should be a number");
+    assert!(
+        created > 1_700_000_000,
+        "created should be a reasonable Unix timestamp, got: {created}"
+    );
+
+    let resp2 = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp2.status(), 200);
+
+    let data2: serde_json::Value = resp2.json().await.expect("invalid response json");
+    let id2 = data2["id"].as_str().expect("id should be a string");
+    assert_ne!(id1, id2, "two responses should have different ids");
 }
 
 #[tokio::test]

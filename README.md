@@ -69,10 +69,9 @@ Turnstile returns a generic schema. Framework-specific conversion (e.g., to SLIM
 
 An episode's training data contains:
 
-- **`token_ids`**: The full collapsed token sequence for the episode.
-- **`mask`**: A boolean mask over `token_ids`. `true` for model-generated tokens (trainable), `false` for environment/prompt tokens.
-- **`turn_boundaries`**: Indices marking where each turn begins and ends, for frameworks that need turn-level granularity.
-- **`metadata`**: Per-episode metadata (task ID, reward, timing, token counts, etc.).
+- **`tokens`**: The full collapsed token sequence for the episode.
+- **`mask`**: A boolean mask over `tokens`. `true` for model-generated tokens (trainable), `false` for environment/prompt tokens.
+- **`logprobs`**: Per-token log-probabilities (`0.0` for input positions, actual values for model-generated tokens).
 
 ## Status
 

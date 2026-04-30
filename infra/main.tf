@@ -6,6 +6,13 @@ terraform {
       version = "~> 5.0"
     }
   }
+  backend "s3" {
+    bucket         = "turnstile-tfstate-533267258830"
+    key            = "infra/terraform.tfstate"
+    region         = "us-east-1"
+    dynamodb_table = "turnstile-terraform-lock"
+    encrypt        = true
+  }
 }
 
 provider "aws" {
@@ -24,6 +31,10 @@ data "aws_subnets" "default" {
   filter {
     name   = "default-for-az"
     values = ["true"]
+  }
+  filter {
+    name   = "availability-zone"
+    values = ["us-east-1a", "us-east-1b", "us-east-1c", "us-east-1d", "us-east-1f"]
   }
 }
 
@@ -124,9 +135,9 @@ resource "aws_launch_template" "runner" {
 
 resource "aws_autoscaling_group" "runner" {
   name                = "turnstile-gh-runner"
-  min_size            = 1
-  max_size            = 1
-  desired_capacity    = 1
+  min_size            = 3
+  max_size            = 3
+  desired_capacity    = 3
   vpc_zone_identifier = data.aws_subnets.default.ids
 
   launch_template {

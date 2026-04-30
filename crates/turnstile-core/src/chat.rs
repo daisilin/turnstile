@@ -9,6 +9,32 @@ use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord, backend_url};
 
+// HF chat templates expect tool_call arguments as a JSON object, not the string that OpenAI uses.
+pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
+    let Some(msgs) = messages.as_array_mut() else {
+        return;
+    };
+    for msg in msgs {
+        let Some(tool_calls) = msg.get_mut("tool_calls") else {
+            continue;
+        };
+        let Some(tool_calls) = tool_calls.as_array_mut() else {
+            continue;
+        };
+        for tc in tool_calls {
+            let Some(func) = tc.get_mut("function") else {
+                continue;
+            };
+            let Some(args_str) = func.get("arguments").and_then(|a| a.as_str()) else {
+                continue;
+            };
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(args_str) {
+                func["arguments"] = parsed;
+            }
+        }
+    }
+}
+
 // async-openai response structs include fields OpenAI has deprecated (function_call,
 // system_fingerprint). They don't impl Default, so we must set them explicitly.
 #[allow(deprecated)]
@@ -26,8 +52,16 @@ pub async fn chat_completions(
     );
 
     async {
-        let messages_json = serde_json::to_value(&req.messages)
+        let mut messages_json = serde_json::to_value(&req.messages)
             .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
+        prepare_messages_for_template(&mut messages_json);
+
+        let tools_json = req
+            .tools
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| AppError::BadRequest(format!("tools serialization error: {e}")))?;
 
         let tmpl = state
             .chat_template
@@ -36,6 +70,7 @@ pub async fn chat_completions(
         let prompt = tmpl
             .render(minijinja::context! {
                 messages => messages_json,
+                tools => tools_json,
                 add_generation_prompt => true,
             })
             .map_err(|e| AppError::BadRequest(format!("template render error: {e}")))?;

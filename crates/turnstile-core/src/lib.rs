@@ -251,4 +251,218 @@ mod tests {
             ])
         );
     }
+
+    #[test]
+    fn deserialize_tool_call_request() {
+        let json = serde_json::json!({
+            "model": "Qwen/Qwen2.5-0.5B-Instruct",
+            "messages": [
+                {"role": "user", "content": "What's the weather in SF?"},
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "type": "function",
+                        "id": "call_abc",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"location\":\"SF\"}"
+                        }
+                    }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_abc",
+                    "content": "72°F and sunny"
+                },
+                {
+                    "role": "assistant",
+                    "content": "The weather in SF is 72°F and sunny."
+                }
+            ],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "Get the weather for a location",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "location": {"type": "string"}
+                        },
+                        "required": ["location"]
+                    }
+                }
+            }],
+            "max_tokens": 32
+        });
+        let req: CreateChatCompletionRequest =
+            serde_json::from_value(json).expect("should deserialize tool call request");
+        assert_eq!(req.messages.len(), 4);
+        assert!(req.tools.is_some());
+        assert_eq!(req.tools.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn render_tool_call_conversation() {
+        let state = load_hf_model(MODEL);
+        let mut messages = serde_json::json!([
+            {"role": "user", "content": "What's the weather in SF?"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "type": "function",
+                    "id": "call_abc",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": "{\"location\":\"SF\"}"
+                    }
+                }]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_abc",
+                "content": "72°F and sunny"
+            }
+        ]);
+        chat::prepare_messages_for_template(&mut messages);
+
+        let tmpl = state.chat_template.get_template("chat").unwrap();
+        let prompt = tmpl
+            .render(minijinja::context! {
+                messages => messages,
+                add_generation_prompt => true,
+            })
+            .unwrap();
+
+        assert!(
+            prompt.contains("<tool_call>"),
+            "should contain tool_call tags, got:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("\"name\": \"get_weather\""),
+            "should contain function name in tool_call, got:\n{prompt}"
+        );
+        assert!(
+            prompt.contains(r#""arguments": {"location":"SF"}"#)
+                || prompt.contains(r#""arguments": {"location": "SF"}"#),
+            "arguments should be a JSON object (not double-encoded string), got:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("<tool_response>"),
+            "should contain tool_response tags, got:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("72°F and sunny"),
+            "should contain tool response content, got:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn render_tool_call_with_tools_context() {
+        let state = load_hf_model(MODEL);
+        let mut messages = serde_json::json!([
+            {"role": "user", "content": "What's the weather?"}
+        ]);
+        chat::prepare_messages_for_template(&mut messages);
+
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get the weather for a location",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {"type": "string"}
+                    },
+                    "required": ["location"]
+                }
+            }
+        }]);
+
+        let tmpl = state.chat_template.get_template("chat").unwrap();
+        let prompt = tmpl
+            .render(minijinja::context! {
+                messages => messages,
+                tools => tools,
+                add_generation_prompt => true,
+            })
+            .unwrap();
+
+        assert!(
+            prompt.contains("# Tools"),
+            "system prompt should contain tools section, got:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("get_weather"),
+            "system prompt should contain tool name, got:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("<tools>"),
+            "system prompt should contain <tools> tags, got:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn render_parallel_tool_calls() {
+        let state = load_hf_model(MODEL);
+        let mut messages = serde_json::json!([
+            {"role": "user", "content": "Weather in SF and NYC?"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {
+                        "type": "function",
+                        "id": "call_1",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"location\":\"SF\"}"
+                        }
+                    },
+                    {
+                        "type": "function",
+                        "id": "call_2",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"location\":\"NYC\"}"
+                        }
+                    }
+                ]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "72°F"
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_2",
+                "content": "65°F"
+            }
+        ]);
+        chat::prepare_messages_for_template(&mut messages);
+
+        let tmpl = state.chat_template.get_template("chat").unwrap();
+        let prompt = tmpl
+            .render(minijinja::context! {
+                messages => messages,
+                add_generation_prompt => true,
+            })
+            .unwrap();
+
+        let tool_call_count = prompt.matches("<tool_call>").count();
+        assert_eq!(
+            tool_call_count, 2,
+            "should render two tool calls, got:\n{prompt}"
+        );
+
+        let tool_response_count = prompt.matches("<tool_response>").count();
+        assert_eq!(
+            tool_response_count, 2,
+            "should render two tool responses, got:\n{prompt}"
+        );
+    }
 }

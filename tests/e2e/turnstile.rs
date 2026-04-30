@@ -584,3 +584,169 @@ async fn invalid_group_id_returns_structured_error() {
             .contains("invalid group id")
     );
 }
+
+#[tokio::test]
+async fn tool_call_messages_accepted() {
+    let base = turnstile_url();
+    let group = "tool_call_test_group";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base}/group/{group}/v1/chat/completions");
+
+    // Turn 1: user asks a question, model "calls" a tool
+    // We simulate the full multi-turn conversation with tool calls in a single request,
+    // as an orchestrator would send after receiving a tool_calls response and executing the tool.
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "What's the weather in San Francisco?"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "type": "function",
+                    "id": "call_weather_1",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": "{\"location\":\"San Francisco\"}"
+                    }
+                }]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_weather_1",
+                "content": "{\"temperature\": 72, \"condition\": \"sunny\"}"
+            }
+        ],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get the current weather for a location",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {"type": "string", "description": "City name"}
+                    },
+                    "required": ["location"]
+                }
+            }
+        }],
+        "max_tokens": 32
+    });
+
+    let resp = client
+        .post(&completion_url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(
+        resp.status(),
+        200,
+        "tool call conversation should succeed: {}",
+        resp.text().await.unwrap_or_default()
+    );
+
+    let data: serde_json::Value = serde_json::from_str(
+        &reqwest::Client::new()
+            .post(&completion_url)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        data["choices"][0]["message"]["content"].is_string(),
+        "response should have content"
+    );
+
+    // Verify training sequences are recorded
+    let sequences_url = format!("{base}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+
+    let seq_data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = seq_data["sequences"]
+        .as_array()
+        .expect("sequences should be an array");
+    assert!(
+        !sequences.is_empty(),
+        "should have at least one training sequence"
+    );
+
+    let seq = &sequences[0];
+    let tokens = seq["tokens"].as_array().expect("tokens should be array");
+    let mask = seq["mask"].as_array().expect("mask should be array");
+    assert_eq!(mask.len(), tokens.len());
+    assert!(!tokens.is_empty(), "sequence should have tokens");
+
+    let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
+    assert!(output_count > 0, "should have output tokens");
+}
+
+#[tokio::test]
+async fn parallel_tool_calls_accepted() {
+    let base = turnstile_url();
+    let group = "parallel_tool_call_test";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base}/group/{group}/v1/chat/completions");
+
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Weather in SF and NYC?"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {
+                        "type": "function",
+                        "id": "call_1",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"location\":\"San Francisco\"}"
+                        }
+                    },
+                    {
+                        "type": "function",
+                        "id": "call_2",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"location\":\"New York\"}"
+                        }
+                    }
+                ]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "content": "72°F sunny"
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_2",
+                "content": "65°F cloudy"
+            }
+        ],
+        "max_tokens": 32
+    });
+
+    let resp = client
+        .post(&completion_url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(
+        resp.status(),
+        200,
+        "parallel tool calls should succeed: {}",
+        resp.text().await.unwrap_or_default()
+    );
+}

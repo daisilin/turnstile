@@ -1,4 +1,5 @@
 mod chat;
+mod error;
 mod sglang;
 mod training;
 
@@ -102,7 +103,8 @@ async fn extract_group_id(
     next: Next,
 ) -> Response {
     if !is_valid_group_id(&group_id) {
-        return StatusCode::BAD_REQUEST.into_response();
+        return error::AppError::BadRequest(format!("invalid group id: {group_id}"))
+            .into_response();
     }
     request.extensions_mut().insert(GroupId(group_id));
     next.run(request).await

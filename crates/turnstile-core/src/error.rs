@@ -1,0 +1,111 @@
+use std::fmt;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Serialize;
+
+#[derive(Debug)]
+pub enum AppError {
+    BadRequest(String),
+    BackendUnavailable(String),
+    Internal(String),
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: ErrorDetail,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    r#type: &'static str,
+    message: String,
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AppError::BadRequest(msg) => write!(f, "[bad_request] {msg}"),
+            AppError::BackendUnavailable(msg) => write!(f, "[backend_unavailable] {msg}"),
+            AppError::Internal(msg) => write!(f, "[internal_error] {msg}"),
+        }
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        eprintln!("{self}");
+
+        let (status, type_str, message) = match self {
+            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "bad_request", msg),
+            AppError::BackendUnavailable(msg) => {
+                (StatusCode::BAD_GATEWAY, "backend_unavailable", msg)
+            }
+            AppError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg),
+        };
+
+        let body = ErrorBody {
+            error: ErrorDetail {
+                r#type: type_str,
+                message,
+            },
+        };
+
+        (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    async fn assert_error_response(
+        error: AppError,
+        expected_status: StatusCode,
+        expected_type: &str,
+        expected_message: &str,
+    ) {
+        let response = error.into_response();
+        assert_eq!(response.status(), expected_status);
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["type"], expected_type);
+        assert_eq!(json["error"]["message"], expected_message);
+    }
+
+    #[tokio::test]
+    async fn bad_request_response() {
+        assert_error_response(
+            AppError::BadRequest("test message".into()),
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "test message",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn backend_unavailable_response() {
+        assert_error_response(
+            AppError::BackendUnavailable("connection refused".into()),
+            StatusCode::BAD_GATEWAY,
+            "backend_unavailable",
+            "connection refused",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn internal_error_response() {
+        assert_error_response(
+            AppError::Internal("tokenizer failed".into()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "tokenizer failed",
+        )
+        .await;
+    }
+}

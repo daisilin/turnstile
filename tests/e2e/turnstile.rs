@@ -198,3 +198,31 @@ async fn invalid_group_id() {
         .expect("turnstile not reachable");
     assert_ne!(resp.status(), 200);
 }
+
+#[tokio::test]
+async fn invalid_group_id_returns_structured_error() {
+    let url = format!(
+        "{}/group/has%20spaces/v1/chat/completions",
+        turnstile_url()
+    );
+    let body = serde_json::json!({
+        "model": "test",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 8
+    });
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 400);
+    let data: serde_json::Value = resp.json().await.expect("response should be json");
+    assert_eq!(data["error"]["type"], "bad_request");
+    assert!(
+        data["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid group id")
+    );
+}

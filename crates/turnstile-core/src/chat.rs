@@ -2,8 +2,9 @@ use async_openai::types::chat::{
     ChatChoice, ChatCompletionResponseMessage, CompletionUsage, CreateChatCompletionRequest,
     CreateChatCompletionResponse, FinishReason, Role, StopConfiguration,
 };
-use axum::{Extension, Json, extract::State, http::StatusCode};
+use axum::{Extension, Json, extract::State};
 
+use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord, backend_url};
 
@@ -14,33 +15,25 @@ pub async fn chat_completions(
     State(state): State<AppState>,
     Extension(group_id): Extension<GroupId>,
     Json(req): Json<CreateChatCompletionRequest>,
-) -> Result<Json<CreateChatCompletionResponse>, StatusCode> {
-    let messages_json = serde_json::to_value(&req.messages).map_err(|e| {
-        eprintln!("message serialization error: {e}");
-        StatusCode::BAD_REQUEST
-    })?;
+) -> Result<Json<CreateChatCompletionResponse>, AppError> {
+    let messages_json = serde_json::to_value(&req.messages)
+        .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
 
-    let tmpl = state.chat_template.get_template("chat").map_err(|e| {
-        eprintln!("template error: {e}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let tmpl = state
+        .chat_template
+        .get_template("chat")
+        .map_err(|e| AppError::Internal(format!("template error: {e}")))?;
     let prompt = tmpl
         .render(minijinja::context! {
             messages => messages_json,
             add_generation_prompt => true,
         })
-        .map_err(|e| {
-            eprintln!("template render error: {e}");
-            StatusCode::BAD_REQUEST
-        })?;
+        .map_err(|e| AppError::BadRequest(format!("template render error: {e}")))?;
 
     let encoding = state
         .tokenizer
         .encode(prompt.as_str(), false)
-        .map_err(|e| {
-            eprintln!("tokenize error: {e}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+        .map_err(|e| AppError::Internal(format!("tokenize error: {e}")))?;
     let input_ids = encoding.get_ids().to_vec();
     let input_len = input_ids.len();
 
@@ -72,9 +65,12 @@ pub async fn chat_completions(
         .json(&gen_req)
         .send()
         .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        .map_err(|e| AppError::BackendUnavailable(format!("backend request failed: {e}")))?;
 
-    let gen_data: GenerateResponse = gen_resp.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let gen_data: GenerateResponse = gen_resp
+        .json()
+        .await
+        .map_err(|e| AppError::BackendUnavailable(format!("backend response parse error: {e}")))?;
 
     let output_ids = gen_data.output_ids;
     let logprobs: Vec<f64> = gen_data
@@ -91,10 +87,10 @@ pub async fn chat_completions(
         output_ids.len(),
     );
 
-    let text = state.tokenizer.decode(&output_ids, true).map_err(|e| {
-        eprintln!("decode error: {e}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let text = state
+        .tokenizer
+        .decode(&output_ids, true)
+        .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
 
     let prompt_tokens = input_len as u32;
     let completion_tokens = output_ids.len() as u32;

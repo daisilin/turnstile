@@ -54,8 +54,8 @@ resource "aws_iam_role" "runner" {
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Action = "sts:AssumeRole"
-      Effect = "Allow"
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
       Principal = { Service = "ec2.amazonaws.com" }
     }]
   })
@@ -150,4 +150,49 @@ resource "aws_autoscaling_group" "runner" {
     value               = "turnstile-gh-runner"
     propagate_at_launch = true
   }
+}
+
+# --- CodeArtifact ---
+
+resource "aws_codeartifact_domain" "turnstile" {
+  domain = "turnstile"
+}
+
+resource "aws_codeartifact_repository" "python" {
+  repository = "python"
+  domain     = aws_codeartifact_domain.turnstile.domain
+}
+
+resource "aws_iam_role_policy" "codeartifact_publish" {
+  name = "codeartifact-publish"
+  role = aws_iam_role.runner.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["codeartifact:GetAuthorizationToken"]
+        Resource = aws_codeartifact_domain.turnstile.arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "codeartifact:GetRepositoryEndpoint",
+          "codeartifact:PublishPackageVersion",
+          "codeartifact:ReadFromRepository",
+        ]
+        Resource = aws_codeartifact_repository.python.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sts:GetServiceBearerToken"]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "sts:AWSServiceName" = "codeartifact.amazonaws.com"
+          }
+        }
+      },
+    ]
+  })
 }

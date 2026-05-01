@@ -1,0 +1,21 @@
+name: Publish Python Bindings
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  publish:
+    runs-on: [self-hosted, linux]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install maturin twine
+      - run: maturin build --release --manifest-path bindings/python/Cargo.toml
+      - run: |
+          aws codeartifact login --tool twine --domain turnstile --repository python --region us-east-1
+          twine upload --repository codeartifact target/wheels/turnstile-*.whl

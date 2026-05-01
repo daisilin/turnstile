@@ -11,6 +11,7 @@ use axum::{Extension, Json};
 use tokio_stream::StreamExt;
 use tracing::Instrument;
 
+use crate::audit;
 use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord};
@@ -49,7 +50,12 @@ struct BackendResult {
 }
 
 #[allow(deprecated)]
-async fn call_backend(state: &AppState, req: &CreateChatCompletionRequest) -> Result<BackendResult, AppError> {
+async fn call_backend(
+    state: &AppState,
+    req: &CreateChatCompletionRequest,
+    group_id: &str,
+    response_id: &str,
+) -> Result<BackendResult, AppError> {
     let mut messages_json = serde_json::to_value(&req.messages)
         .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
     prepare_messages_for_template(&mut messages_json);
@@ -100,7 +106,7 @@ async fn call_backend(state: &AppState, req: &CreateChatCompletionRequest) -> Re
         return_logprob: true,
     };
 
-    let client = reqwest::Client::new();
+    let client = &state.http_client;
     let backend = &state.backend_url;
 
     let backend_start = std::time::Instant::now();
@@ -148,6 +154,22 @@ async fn call_backend(state: &AppState, req: &CreateChatCompletionRequest) -> Re
         completion_tokens = output_ids.len(),
         "chat completion finished"
     );
+
+    if let Some(cfg) = &state.audit_config {
+        let audit_input = audit::AuditInput {
+            config: std::sync::Arc::clone(cfg),
+            client: state.http_client.clone(),
+            backend_url: state.backend_url.clone(),
+            model: req.model.clone(),
+            group_id: group_id.to_string(),
+            request_id: response_id.to_string(),
+            rendered_prompt: prompt,
+            turnstile_input_ids: input_ids.clone(),
+            original_messages: messages_json,
+            original_tools: tools_json,
+        };
+        tokio::spawn(audit::run_audit(audit_input));
+    }
 
     Ok(BackendResult {
         input_ids,
@@ -209,13 +231,14 @@ async fn chat_completions_non_stream(
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<Response, AppError> {
-    let result = call_backend(state, req).await?;
+    let response_id = format!("turnstile-{}", uuid::Uuid::new_v4());
+    let result = call_backend(state, req, &group_id.0, &response_id).await?;
 
     let prompt_tokens = result.input_ids.len() as u32;
     let completion_tokens = result.output_ids.len() as u32;
 
     let response = CreateChatCompletionResponse {
-        id: format!("turnstile-{}", uuid::Uuid::new_v4()),
+        id: response_id,
         object: "chat.completion".to_string(),
         created: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -257,9 +280,8 @@ async fn chat_completions_stream(
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<Response, AppError> {
-    let result = call_backend(state, req).await?;
-
     let id = format!("turnstile-{}", uuid::Uuid::new_v4());
+    let result = call_backend(state, req, &group_id.0, &id).await?;
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

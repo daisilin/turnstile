@@ -1,3 +1,4 @@
+mod audit;
 mod chat;
 mod error;
 mod server;
@@ -30,6 +31,18 @@ fn model_name() -> String {
     env::var("MODEL_NAME").expect("MODEL_NAME must be set")
 }
 
+fn audit_enabled() -> bool {
+    env::var("TURNSTILE_AUDIT")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+fn audit_log_path() -> std::path::PathBuf {
+    env::var("TURNSTILE_AUDIT_LOG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("turnstile-audit.jsonl"))
+}
+
 #[derive(Clone, Debug)]
 struct GroupId(String);
 
@@ -49,6 +62,8 @@ pub(crate) struct AppState {
     pub(crate) chat_template: Arc<minijinja::Environment<'static>>,
     pub(crate) request_log: Arc<Mutex<Vec<RequestRecord>>>,
     pub(crate) backend_url: String,
+    pub(crate) http_client: reqwest::Client,
+    pub(crate) audit_config: Option<Arc<audit::AuditConfig>>,
 }
 
 fn load_hf_chat_template(model: &str) -> String {
@@ -88,11 +103,24 @@ fn load_hf_model(model: &str, backend_url: String) -> AppState {
     env.add_template_owned("chat".to_string(), template_str)
         .expect("failed to compile chat template");
 
+    let audit_config = if audit_enabled() {
+        let cfg = audit::AuditConfig {
+            log_path: audit_log_path(),
+        };
+        tracing::info!(path = %cfg.log_path.display(), "tokenization audit enabled");
+        Some(Arc::new(cfg))
+    } else {
+        tracing::info!("tokenization audit disabled");
+        None
+    };
+
     AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
         request_log: Arc::new(Mutex::new(Vec::new())),
         backend_url,
+        http_client: reqwest::Client::new(),
+        audit_config,
     }
 }
 

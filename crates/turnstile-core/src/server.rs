@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use tokio::sync::oneshot;
 
-use crate::{AppState, load_hf_model, router, training};
+use crate::{AppState, load_model, router, training};
 
 pub struct ServerConfig {
     pub backend_url: String,
@@ -20,7 +20,7 @@ pub struct ServerHandle {
 
 impl ServerHandle {
     pub fn new(config: ServerConfig) -> Self {
-        let state = load_hf_model(&config.model, config.backend_url);
+        let state = load_model(&config.model, config.backend_url);
         Self {
             state,
             listen_addr: config.listen_addr,

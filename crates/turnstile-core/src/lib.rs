@@ -66,12 +66,19 @@ pub(crate) struct AppState {
     pub(crate) audit_config: Option<Arc<audit::AuditConfig>>,
 }
 
-fn load_hf_chat_template(model: &str) -> String {
-    let api = hf_hub::api::sync::Api::new().expect("failed to create HF Hub API");
-    let repo = api.model(model.to_string());
-    let config_path = repo
-        .get("tokenizer_config.json")
-        .expect("failed to download tokenizer_config.json");
+fn is_local_path(model: &str) -> bool {
+    model.starts_with('/')
+}
+
+fn load_chat_template(model: &str) -> String {
+    let config_path = if is_local_path(model) {
+        std::path::PathBuf::from(model).join("tokenizer_config.json")
+    } else {
+        let api = hf_hub::api::sync::Api::new().expect("failed to create HF Hub API");
+        let repo = api.model(model.to_string());
+        repo.get("tokenizer_config.json")
+            .expect("failed to download tokenizer_config.json")
+    };
     let config_str =
         std::fs::read_to_string(&config_path).expect("failed to read tokenizer_config.json");
     let config: serde_json::Value =
@@ -122,13 +129,19 @@ fn python_tojson(value: minijinja::Value) -> Result<minijinja::Value, minijinja:
     Ok(minijinja::Value::from_safe_string(s))
 }
 
-fn load_hf_model(model: &str, backend_url: String) -> AppState {
+fn load_model(model: &str, backend_url: String) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
-    let tokenizer = tokenizers::Tokenizer::from_pretrained(model, None)
-        .expect("failed to load tokenizer");
+    let tokenizer = if is_local_path(model) {
+        let tokenizer_path = std::path::Path::new(model).join("tokenizer.json");
+        tokenizers::Tokenizer::from_file(&tokenizer_path)
+            .unwrap_or_else(|e| panic!("failed to load tokenizer from {}: {e}", tokenizer_path.display()))
+    } else {
+        tokenizers::Tokenizer::from_pretrained(model, None)
+            .expect("failed to load tokenizer")
+    };
 
-    let template_str = load_hf_chat_template(model);
+    let template_str = load_chat_template(model);
 
     let mut env = minijinja::Environment::new();
     env.add_filter("tojson", python_tojson);
@@ -247,7 +260,7 @@ mod tests {
 
     #[test]
     fn load_tokenizer_and_template() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         state
             .chat_template
             .get_template("chat")
@@ -256,7 +269,7 @@ mod tests {
 
     #[test]
     fn render_chat_template() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         let messages = serde_json::json!([
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Hello"}
@@ -276,7 +289,7 @@ mod tests {
 
     #[test]
     fn tokenize_roundtrip() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         let text = "Hello, world!";
         let encoding = state.tokenizer.encode(text, false).unwrap();
         let ids = encoding.get_ids();
@@ -385,7 +398,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_conversation() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather in SF?"},
             {
@@ -441,7 +454,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_with_tools_context() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather?"}
         ]);
@@ -487,7 +500,7 @@ mod tests {
 
     #[test]
     fn tojson_uses_python_spacing() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         let tools = serde_json::json!([{
             "type": "function",
             "function": {
@@ -609,7 +622,7 @@ mod tests {
                 let model = resolve_model_alias(&alias);
                 let state = states
                     .entry(model)
-                    .or_insert_with(|| load_hf_model(model, "http://localhost:30000".into()));
+                    .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
 
                 let tokens_str = std::fs::read_to_string(&tokens_path)
                     .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}"));
@@ -705,7 +718,7 @@ mod tests {
         let dir = fixtures_dir();
 
         for (alias, model) in MODEL_ALIASES {
-            let state = load_hf_model(model, backend.clone());
+            let state = load_model(model, backend.clone());
 
             for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
                 let path = entry.unwrap().path();
@@ -751,7 +764,7 @@ mod tests {
 
     #[test]
     fn render_parallel_tool_calls() {
-        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "Weather in SF and NYC?"},
             {

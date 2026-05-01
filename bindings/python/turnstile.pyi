@@ -42,7 +42,9 @@ class Proxy:
 
         Args:
             backend_url: URL of the inference backend (e.g. sglang).
-            model: HuggingFace model ID used to load the tokenizer and chat template.
+            model: HuggingFace model ID (e.g. ``Qwen/Qwen3-0.6B``) or absolute
+                local path to a model directory containing ``tokenizer.json``
+                and ``tokenizer_config.json``.
             listen_addr: Bind address (default ``127.0.0.1:0`` for a random port).
         """
         ...

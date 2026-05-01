@@ -1,0 +1,29 @@
+<|im_start|>system
+You are a weather bot.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Get the weather for a location", "name": "get_weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}, "strict": false}}
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call><|im_end|>
+<|im_start|>user
+What's the weather in SF?<|im_end|>
+<|im_start|>assistant
+<tool_call>
+{"name": "get_weather", "arguments": {"location": "SF"}}
+</tool_call><|im_end|>
+<|im_start|>user
+<tool_response>
+72F and sunny
+</tool_response><|im_end|>
+<|im_start|>assistant
+The weather in SF is 72F and sunny.<|im_end|>
+<|im_start|>assistant

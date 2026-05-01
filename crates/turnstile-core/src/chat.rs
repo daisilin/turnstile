@@ -78,35 +78,45 @@ struct BackendResult {
     text: String,
 }
 
-#[allow(deprecated)]
-async fn call_backend(
-    state: &AppState,
+// Copies req.messages and req.tools into owned JSON values and applies the
+// sglang-compatible transforms (parse tool_call arguments, reorder tool keys).
+// The original req is not mutated — only the local copies.
+pub(crate) fn serialize_request_for_template(
     req: &CreateChatCompletionRequest,
-    group_id: &str,
-    response_id: &str,
-) -> Result<BackendResult, AppError> {
-    let mut messages_json = serde_json::to_value(&req.messages)
+) -> Result<(serde_json::Value, Option<serde_json::Value>), AppError> {
+    let mut messages = serde_json::to_value(&req.messages)
         .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
-    prepare_messages_for_template(&mut messages_json);
+    prepare_messages_for_template(&mut messages);
 
-    let mut tools_json = req
+    let mut tools = req
         .tools
         .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| AppError::BadRequest(format!("tools serialization error: {e}")))?;
-    if let Some(ref mut t) = tools_json {
+    if let Some(t) = tools.as_mut() {
         normalize_tools_for_template(t);
     }
 
+    Ok((messages, tools))
+}
+
+// Renders the chat template with the given messages/tools and tokenizes the
+// result. Shared by call_backend and the fixture-based tokenization tests so
+// both exercise the same pipeline.
+pub(crate) fn render_and_tokenize(
+    state: &AppState,
+    messages: &serde_json::Value,
+    tools: Option<&serde_json::Value>,
+) -> Result<(String, Vec<u32>), AppError> {
     let tmpl = state
         .chat_template
         .get_template("chat")
         .map_err(|e| AppError::Internal(format!("template error: {e}")))?;
     let prompt = tmpl
         .render(minijinja::context! {
-            messages => messages_json,
-            tools => tools_json,
+            messages => messages,
+            tools => tools,
             add_generation_prompt => true,
         })
         .map_err(|e| AppError::BadRequest(format!("template render error: {e}")))?;
@@ -116,6 +126,20 @@ async fn call_backend(
         .encode(prompt.as_str(), false)
         .map_err(|e| AppError::Internal(format!("tokenize error: {e}")))?;
     let input_ids = encoding.get_ids().to_vec();
+
+    Ok((prompt, input_ids))
+}
+
+#[allow(deprecated)]
+async fn call_backend(
+    state: &AppState,
+    req: &CreateChatCompletionRequest,
+    group_id: &str,
+    response_id: &str,
+) -> Result<BackendResult, AppError> {
+    let (messages_json, tools_json) = serialize_request_for_template(req)?;
+    let (prompt, input_ids) =
+        render_and_tokenize(state, &messages_json, tools_json.as_ref())?;
     tracing::Span::current().record("input_tokens", input_ids.len());
 
     let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);

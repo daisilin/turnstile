@@ -554,6 +554,201 @@ mod tests {
         assert_eq!(func["strict"], false);
     }
 
+    // Alias used in fixture filenames (tokens.<alias>.json, tokens.<alias>.txt)
+    // mapped to the HuggingFace model id. Add new entries when extending
+    // fixtures to cover additional models.
+    const MODEL_ALIASES: &[(&str, &str)] = &[
+        ("qwen2_5_0_5b_instruct", "Qwen/Qwen2.5-0.5B-Instruct"),
+    ];
+
+    fn resolve_model_alias(alias: &str) -> &'static str {
+        MODEL_ALIASES
+            .iter()
+            .find_map(|(a, m)| (*a == alias).then_some(*m))
+            .unwrap_or_else(|| panic!("unknown model alias '{alias}'; update MODEL_ALIASES"))
+    }
+
+    fn fixtures_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tokenization")
+    }
+
+    // Walks tests/fixtures/tokenization/<case>/ — each case has a request.json
+    // and one or more tokens.<alias>.json files (with tokens.<alias>.txt as a
+    // human-readable detokenization alongside). The alias resolves to an HF
+    // model id via MODEL_ALIASES. We render the request through turnstile's
+    // pipeline and diff token IDs against the fixture.
+    //
+    // To add a case: drop a new directory with request.json, then run
+    //   cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture
+    // with sglang running on $BACKEND_URL (default http://localhost:30000).
+    #[test]
+    fn tokenization_fixtures() {
+        use std::collections::HashMap;
+        let dir = fixtures_dir();
+        let mut states: HashMap<&'static str, AppState> = HashMap::new();
+        let mut failures: Vec<String> = Vec::new();
+        let mut case_count = 0;
+
+        for entry in std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", dir.display()))
+        {
+            let path = entry.unwrap().path();
+            if !path.is_dir() {
+                continue;
+            }
+            let case = path.file_name().unwrap().to_string_lossy().into_owned();
+
+            let request_str = std::fs::read_to_string(path.join("request.json"))
+                .unwrap_or_else(|e| panic!("[{case}] reading request.json: {e}"));
+            let req: CreateChatCompletionRequest = serde_json::from_str(&request_str)
+                .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
+
+            for tokens_path in find_token_files(&path) {
+                let alias = token_file_alias(&tokens_path);
+                let model = resolve_model_alias(&alias);
+                let state = states
+                    .entry(model)
+                    .or_insert_with(|| load_hf_model(model, "http://localhost:30000".into()));
+
+                let tokens_str = std::fs::read_to_string(&tokens_path)
+                    .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}"));
+                let expected: Vec<u32> = serde_json::from_str(&tokens_str)
+                    .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens: {e}"));
+
+                let (messages, tools) =
+                    chat::serialize_request_for_template(&req).expect("serialize failed");
+                let (prompt, actual) =
+                    chat::render_and_tokenize(state, &messages, tools.as_ref())
+                        .expect("render failed");
+                case_count += 1;
+
+                if actual != expected {
+                    let div = expected
+                        .iter()
+                        .zip(actual.iter())
+                        .position(|(a, b)| a != b)
+                        .unwrap_or_else(|| expected.len().min(actual.len()));
+                    let start = div.saturating_sub(10);
+                    let exp_end = (div + 10).min(expected.len());
+                    let act_end = (div + 10).min(actual.len());
+                    failures.push(format!(
+                        "\n  fixture: {case} [{alias}]\n    expected: {} tokens\n    actual:   {} tokens\n    first divergence at index {div}\n    expected[{start}..{exp_end}]: {:?}\n    actual[{start}..{act_end}]:   {:?}\n    rendered prompt:\n    <<<<<\n{prompt}\n    >>>>>",
+                        expected.len(),
+                        actual.len(),
+                        &expected[start..exp_end],
+                        &actual[start..act_end],
+                    ));
+                }
+
+                // Verify the .txt companion matches a detokenization of the
+                // expected tokens — guards against someone editing tokens.json
+                // without updating the human-readable .txt (and vice versa).
+                let txt_path = std::path::PathBuf::from(
+                    tokens_path.to_string_lossy().trim_end_matches(".json").to_string() + ".txt",
+                );
+                let expected_txt = std::fs::read_to_string(&txt_path)
+                    .unwrap_or_else(|e| panic!("[{case}/{alias}] reading {}: {e}", txt_path.display()));
+                let decoded = state
+                    .tokenizer
+                    .decode(&expected, false)
+                    .unwrap_or_else(|e| panic!("[{case}/{alias}] decoding expected tokens: {e}"));
+                if decoded != expected_txt {
+                    failures.push(format!(
+                        "\n  fixture: {case} [{alias}] (txt mismatch)\n    tokens.<alias>.txt does not match decode(tokens.<alias>.json).\n    Regenerate with: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored\n    expected (.txt contents):\n    <<<<<\n{expected_txt}\n    >>>>>\n    actual (decoded tokens):\n    <<<<<\n{decoded}\n    >>>>>",
+                    ));
+                }
+            }
+        }
+
+        assert!(case_count > 0, "no fixture/alias pairs found in {}", dir.display());
+        assert!(
+            failures.is_empty(),
+            "tokenization fixture failures ({}):{}",
+            failures.len(),
+            failures.join("")
+        );
+    }
+
+    fn find_token_files(case_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(case_dir).unwrap() {
+            let path = entry.unwrap().path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+            if name.starts_with("tokens.") && name.ends_with(".json") {
+                out.push(path);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn token_file_alias(path: &std::path::Path) -> String {
+        // tokens.<alias>.json -> <alias>
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.trim_start_matches("tokens.")
+            .trim_end_matches(".json")
+            .to_string()
+    }
+
+    // Regenerates tokens.<alias>.json and tokens.<alias>.txt for every fixture
+    // across every alias in MODEL_ALIASES. Queries sglang's /tokenize for the
+    // authoritative token IDs and decodes them via our tokenizer to produce
+    // the .txt companion. Requires sglang running (make e2e-up). Marked
+    // #[ignore] so it only runs on explicit opt-in.
+    #[test]
+    #[ignore]
+    fn regenerate_tokenization_fixtures() {
+        let backend = std::env::var("BACKEND_URL")
+            .unwrap_or_else(|_| "http://localhost:30000".into());
+        let client = reqwest::blocking::Client::new();
+        let dir = fixtures_dir();
+
+        for (alias, model) in MODEL_ALIASES {
+            let state = load_hf_model(model, backend.clone());
+
+            for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
+                let path = entry.unwrap().path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let case = path.file_name().unwrap().to_string_lossy().into_owned();
+                let request_str = std::fs::read_to_string(path.join("request.json"))
+                    .unwrap_or_else(|e| panic!("[{case}] request.json: {e}"));
+                let req: CreateChatCompletionRequest =
+                    serde_json::from_str(&request_str).unwrap();
+                let (messages, tools) =
+                    chat::serialize_request_for_template(&req).expect("serialize failed");
+                let (prompt, _) =
+                    chat::render_and_tokenize(&state, &messages, tools.as_ref())
+                        .expect("render failed");
+
+                let resp = client
+                    .post(format!("{backend}/tokenize"))
+                    .json(&serde_json::json!({"model": model, "prompt": prompt}))
+                    .send()
+                    .expect("sglang /tokenize request failed");
+                let body: serde_json::Value = resp.json().unwrap();
+                let tokens_val = body["tokens"].clone();
+                let tokens: Vec<u32> = serde_json::from_value(tokens_val.clone()).unwrap();
+
+                let json_path = path.join(format!("tokens.{alias}.json"));
+                std::fs::write(&json_path, serde_json::to_string(&tokens_val).unwrap() + "\n")
+                    .unwrap();
+
+                let decoded = state.tokenizer.decode(&tokens, false).unwrap();
+                let txt_path = path.join(format!("tokens.{alias}.txt"));
+                std::fs::write(&txt_path, decoded).unwrap();
+
+                eprintln!(
+                    "[{case}/{alias}] wrote {} tokens to {}",
+                    tokens.len(),
+                    json_path.display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn render_parallel_tool_calls() {
         let state = load_hf_model(MODEL, "http://localhost:30000".into());

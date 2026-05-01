@@ -1,0 +1,91 @@
+use std::net::SocketAddr;
+
+use tokio::sync::oneshot;
+
+use crate::{AppState, load_hf_model, router, training};
+
+pub struct ServerConfig {
+    pub backend_url: String,
+    pub model: String,
+    pub listen_addr: String,
+}
+
+pub struct ServerHandle {
+    state: AppState,
+    listen_addr: String,
+    local_addr: Option<SocketAddr>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    server_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn new(config: ServerConfig) -> Self {
+        let state = load_hf_model(&config.model, config.backend_url);
+        Self {
+            state,
+            listen_addr: config.listen_addr,
+            local_addr: None,
+            shutdown_tx: None,
+            server_task: None,
+        }
+    }
+
+    pub async fn start(&mut self) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind(&self.listen_addr)
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        self.local_addr = Some(addr);
+
+        let (tx, rx) = oneshot::channel::<()>();
+        self.shutdown_tx = Some(tx);
+
+        let app = router(self.state.clone());
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        self.server_task = Some(handle);
+
+        tracing::info!("turnstile listening on {addr}");
+        addr
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.server_task.take() {
+            let _ = handle.await;
+        }
+        self.local_addr = None;
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.local_addr
+    }
+
+    pub fn training_sequences(
+        &self,
+        group_id: &str,
+    ) -> Vec<training::TrainingSequence> {
+        let log = self
+            .state
+            .request_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        training::sequences_for_group(&log, group_id)
+    }
+
+    pub fn clear_group(&self, group_id: &str) {
+        self.state
+            .request_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| r.group_id != group_id);
+    }
+}

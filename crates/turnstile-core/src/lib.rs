@@ -1,7 +1,8 @@
 mod chat;
 mod error;
+mod server;
 mod sglang;
-mod training;
+pub mod training;
 
 use std::env;
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,9 @@ use serde::Serialize;
 use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::{Instrument, Level};
 
-fn backend_url() -> String {
+pub use server::{ServerConfig, ServerHandle};
+
+fn backend_url_from_env() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())
 }
 
@@ -31,20 +34,21 @@ fn model_name() -> String {
 struct GroupId(String);
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct RequestRecord {
-    pub(crate) group_id: String,
-    pub(crate) model: String,
-    pub(crate) input_tokens: Vec<u32>,
-    pub(crate) output_tokens: Vec<u32>,
-    pub(crate) logprobs: Vec<f64>,
-    pub(crate) timestamp: u64,
+pub struct RequestRecord {
+    pub group_id: String,
+    pub model: String,
+    pub input_tokens: Vec<u32>,
+    pub output_tokens: Vec<u32>,
+    pub logprobs: Vec<f64>,
+    pub timestamp: u64,
 }
 
 #[derive(Clone)]
-struct AppState {
-    tokenizer: Arc<tokenizers::Tokenizer>,
-    chat_template: Arc<minijinja::Environment<'static>>,
-    request_log: Arc<Mutex<Vec<RequestRecord>>>,
+pub(crate) struct AppState {
+    pub(crate) tokenizer: Arc<tokenizers::Tokenizer>,
+    pub(crate) chat_template: Arc<minijinja::Environment<'static>>,
+    pub(crate) request_log: Arc<Mutex<Vec<RequestRecord>>>,
+    pub(crate) backend_url: String,
 }
 
 fn load_hf_chat_template(model: &str) -> String {
@@ -63,7 +67,7 @@ fn load_hf_chat_template(model: &str) -> String {
         .to_string()
 }
 
-fn load_hf_model(model: &str) -> AppState {
+fn load_hf_model(model: &str, backend_url: String) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
     let tokenizer = tokenizers::Tokenizer::from_pretrained(model, None)
@@ -88,6 +92,7 @@ fn load_hf_model(model: &str) -> AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
         request_log: Arc::new(Mutex::new(Vec::new())),
+        backend_url,
     }
 }
 
@@ -146,12 +151,18 @@ pub async fn serve() {
         )
         .init();
 
-    let model = model_name();
-    let state = load_hf_model(&model);
-    let addr = listen_addr();
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let config = ServerConfig {
+        backend_url: backend_url_from_env(),
+        model: model_name(),
+        listen_addr: listen_addr(),
+    };
+    let mut handle = ServerHandle::new(config);
+    let addr = handle.start().await;
     tracing::info!("turnstile listening on {addr}");
-    axum::serve(listener, router(state)).await.unwrap();
+
+    tokio::signal::ctrl_c().await.unwrap();
+    tracing::info!("shutting down...");
+    handle.stop().await;
 }
 
 async fn health() -> StatusCode {
@@ -167,7 +178,7 @@ mod tests {
 
     #[test]
     fn load_tokenizer_and_template() {
-        let state = load_hf_model(MODEL);
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
         state
             .chat_template
             .get_template("chat")
@@ -176,7 +187,7 @@ mod tests {
 
     #[test]
     fn render_chat_template() {
-        let state = load_hf_model(MODEL);
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
         let messages = serde_json::json!([
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Hello"}
@@ -196,7 +207,7 @@ mod tests {
 
     #[test]
     fn tokenize_roundtrip() {
-        let state = load_hf_model(MODEL);
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
         let text = "Hello, world!";
         let encoding = state.tokenizer.encode(text, false).unwrap();
         let ids = encoding.get_ids();
@@ -305,7 +316,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_conversation() {
-        let state = load_hf_model(MODEL);
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather in SF?"},
             {
@@ -361,7 +372,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_with_tools_context() {
-        let state = load_hf_model(MODEL);
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather?"}
         ]);
@@ -407,7 +418,7 @@ mod tests {
 
     #[test]
     fn render_parallel_tool_calls() {
-        let state = load_hf_model(MODEL);
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "Weather in SF and NYC?"},
             {

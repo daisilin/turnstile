@@ -13,7 +13,7 @@ use tracing::Instrument;
 
 use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
-use crate::{AppState, GroupId, RequestRecord, backend_url};
+use crate::{AppState, GroupId, RequestRecord};
 
 // HF chat templates expect tool_call arguments as a JSON object, not the string that OpenAI uses.
 pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
@@ -101,7 +101,7 @@ async fn call_backend(state: &AppState, req: &CreateChatCompletionRequest) -> Re
     };
 
     let client = reqwest::Client::new();
-    let backend = backend_url();
+    let backend = &state.backend_url;
 
     let backend_start = std::time::Instant::now();
 

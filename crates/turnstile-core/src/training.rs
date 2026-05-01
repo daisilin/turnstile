@@ -60,7 +60,7 @@ pub fn sequences_for_group(log: &[RequestRecord], group_id: &str) -> Vec<Trainin
     sequences
 }
 
-pub async fn training_sequences(
+pub(crate) async fn training_sequences(
     State(state): State<AppState>,
     Extension(group_id): Extension<GroupId>,
 ) -> Json<TrainingSequencesResponse> {
@@ -79,7 +79,7 @@ pub async fn training_sequences(
     Json(TrainingSequencesResponse { sequences })
 }
 
-pub async fn delete_training_sequences(
+pub(crate) async fn delete_training_sequences(
     State(state): State<AppState>,
     Extension(group_id): Extension<GroupId>,
 ) -> StatusCode {

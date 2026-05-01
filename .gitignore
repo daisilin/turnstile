@@ -1,4 +1,6 @@
 /target
+.venv/
+__pycache__/
 
 # Terraform
 infra/.terraform/

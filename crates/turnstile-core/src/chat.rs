@@ -42,6 +42,35 @@ pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
     }
 }
 
+// sglang runs pydantic model_dump() on tool definitions before passing them to the
+// chat template, which adds "strict": false and reorders function keys to
+// (description, name, parameters, strict). We replicate that here so our rendered
+// prompt matches sglang's token-for-token.
+pub(crate) fn normalize_tools_for_template(tools: &mut serde_json::Value) {
+    let Some(tools) = tools.as_array_mut() else {
+        return;
+    };
+    for tool in tools {
+        let Some(func) = tool.get("function") else {
+            continue;
+        };
+        let description = func.get("description").cloned().unwrap_or(serde_json::Value::Null);
+        let name = func.get("name").cloned().unwrap_or(serde_json::Value::Null);
+        let parameters = func.get("parameters").cloned().unwrap_or(serde_json::Value::Null);
+        let strict = func
+            .get("strict")
+            .cloned()
+            .unwrap_or(serde_json::Value::Bool(false));
+
+        let mut ordered = serde_json::Map::new();
+        ordered.insert("description".to_string(), description);
+        ordered.insert("name".to_string(), name);
+        ordered.insert("parameters".to_string(), parameters);
+        ordered.insert("strict".to_string(), strict);
+        tool["function"] = serde_json::Value::Object(ordered);
+    }
+}
+
 struct BackendResult {
     input_ids: Vec<u32>,
     output_ids: Vec<u32>,
@@ -60,12 +89,15 @@ async fn call_backend(
         .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
     prepare_messages_for_template(&mut messages_json);
 
-    let tools_json = req
+    let mut tools_json = req
         .tools
         .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| AppError::BadRequest(format!("tools serialization error: {e}")))?;
+    if let Some(ref mut t) = tools_json {
+        normalize_tools_for_template(t);
+    }
 
     let tmpl = state
         .chat_template

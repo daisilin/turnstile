@@ -82,6 +82,46 @@ fn load_hf_chat_template(model: &str) -> String {
         .to_string()
 }
 
+// Python Jinja2's tojson uses `json.dumps(sort_keys=True)` which defaults to
+// separators (", ", ": "). minijinja's built-in tojson uses serde_json's compact
+// format with no spaces. This custom filter matches Python's behavior so that
+// HuggingFace chat templates render identically.
+fn python_tojson(value: minijinja::Value) -> Result<minijinja::Value, minijinja::Error> {
+    struct PythonJsonFormatter;
+
+    impl serde_json::ser::Formatter for PythonJsonFormatter {
+        fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+            w.write_all(b": ")
+        }
+        fn begin_array_value<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            if first { Ok(()) } else { w.write_all(b", ") }
+        }
+        fn begin_object_key<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            if first { Ok(()) } else { w.write_all(b", ") }
+        }
+    }
+
+    let mut buf = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonJsonFormatter);
+    serde::Serialize::serialize(&value, &mut ser).map_err(|e| {
+        minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "cannot serialize to JSON")
+            .with_source(e)
+    })?;
+    let s = String::from_utf8(buf).map_err(|e| {
+        minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "invalid UTF-8")
+            .with_source(e)
+    })?;
+    Ok(minijinja::Value::from_safe_string(s))
+}
+
 fn load_hf_model(model: &str, backend_url: String) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
@@ -91,6 +131,7 @@ fn load_hf_model(model: &str, backend_url: String) -> AppState {
     let template_str = load_hf_chat_template(model);
 
     let mut env = minijinja::Environment::new();
+    env.add_filter("tojson", python_tojson);
     env.add_function(
         "raise_exception",
         |msg: String| -> Result<String, minijinja::Error> {
@@ -445,6 +486,75 @@ mod tests {
     }
 
     #[test]
+    fn tojson_uses_python_spacing() {
+        let state = load_hf_model(MODEL, "http://localhost:30000".into());
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get the weather for a location",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {"type": "string"}
+                    },
+                    "required": ["location"]
+                }
+            }
+        }]);
+
+        let messages = serde_json::json!([
+            {"role": "user", "content": "What's the weather?"}
+        ]);
+
+        let tmpl = state.chat_template.get_template("chat").unwrap();
+        let prompt = tmpl
+            .render(minijinja::context! {
+                messages => messages,
+                tools => tools,
+                add_generation_prompt => true,
+            })
+            .unwrap();
+
+        // Python Jinja2's tojson uses spaces after : and , — verify we match
+        assert!(
+            prompt.contains(r#""type": "function"#),
+            "tojson should use Python-style spacing (space after colon), got:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains(r#""type":"function"#),
+            "tojson should not use compact JSON (no space after colon), got:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn normalize_tools_adds_strict_and_reorders_keys() {
+        let mut tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"location": {"type": "string"}},
+                    "required": ["location"]
+                }
+            }
+        }]);
+
+        chat::normalize_tools_for_template(&mut tools);
+
+        let func = &tools[0]["function"];
+        let keys: Vec<&String> = func.as_object().unwrap().keys().collect();
+        assert_eq!(
+            keys,
+            vec!["description", "name", "parameters", "strict"],
+            "function keys should match sglang's pydantic model_dump order"
+        );
+        assert_eq!(func["strict"], false);
+    }
+
+    #[test]
     fn render_parallel_tool_calls() {
         let state = load_hf_model(MODEL, "http://localhost:30000".into());
         let mut messages = serde_json::json!([
@@ -504,4 +614,5 @@ mod tests {
             "should render two tool responses, got:\n{prompt}"
         );
     }
+
 }

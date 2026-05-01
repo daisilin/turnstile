@@ -1,0 +1,6 @@
+[tool.mypy]
+strict = true
+python_version = "3.12"
+
+[tool.pytest.ini_options]
+addopts = "-v --tb=short"

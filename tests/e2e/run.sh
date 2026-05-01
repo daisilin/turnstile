@@ -25,9 +25,9 @@ do_down() {
 
 do_up() {
     echo "==> Starting sglang..."
-    docker compose -f "$COMPOSE_FILE" up -d
+    docker compose -f "$COMPOSE_FILE" up -d sglang
 
-    docker compose -f "$COMPOSE_FILE" logs --follow &
+    docker compose -f "$COMPOSE_FILE" logs --follow sglang &
     local logs_pid=$!
 
     echo "==> Waiting for sglang to become healthy..."
@@ -94,9 +94,8 @@ trap do_down EXIT
 do_up
 start_turnstile
 
-echo "==> Running e2e tests..."
+echo "==> Running Rust e2e tests..."
 cargo test --manifest-path "$SCRIPT_DIR/Cargo.toml" -- --nocapture
 
-EXIT_CODE=$?
-
-exit "$EXIT_CODE"
+echo "==> Running Python e2e tests..."
+docker compose -f "$COMPOSE_FILE" run --rm --build python-e2e

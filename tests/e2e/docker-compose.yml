@@ -32,5 +32,18 @@ services:
       retries: 60
       start_period: 30s
 
+  python-e2e:
+    build:
+      context: ../..
+      dockerfile: tests/e2e/python/Dockerfile
+    environment:
+      - BACKEND_URL=http://sglang:30000
+      - MODEL_NAME=Qwen/Qwen2.5-0.5B-Instruct
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    depends_on:
+      sglang:
+        condition: service_healthy
+
 volumes:
   hf-cache:

@@ -3,19 +3,27 @@ name: Publish Python Bindings
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   publish:
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install maturin twine
-      - run: maturin build --release --manifest-path bindings/python/Cargo.toml
       - run: |
-          aws codeartifact login --tool twine --domain turnstile --repository python --region us-east-1
-          twine upload --repository codeartifact target/wheels/turnstile-*.whl
+          HASH="${GITHUB_SHA:0:7}"
+          sed -i "s/^version = \".*\"/version = \"0.1.0+${HASH}\"/" bindings/python/pyproject.toml
+          docker build -f bindings/python/Dockerfile --target wheel --output type=local,dest=wheels .
+      - run: |
+          DOMAIN=turnstile
+          REPO=python
+          REGION=us-east-1
+          ENDPOINT=$(aws codeartifact get-repository-endpoint --domain $DOMAIN --repository $REPO --format pypi --region $REGION --query repositoryEndpoint --output text)
+          TOKEN=$(aws codeartifact get-authorization-token --domain $DOMAIN --region $REGION --query authorizationToken --output text)
+          docker run --rm \
+            -v "$PWD/wheels:/wheels" \
+            -e TWINE_REPOSITORY_URL="${ENDPOINT}" \
+            -e TWINE_USERNAME=aws \
+            -e TWINE_PASSWORD="$TOKEN" \
+            python:3.12-slim \
+            bash -c "pip install twine && twine upload /wheels/*.whl"

@@ -11,6 +11,12 @@ aws codeartifact login --tool pip --domain turnstile --repository python --regio
 pip install turnstile
 ```
 
+Each commit to main is published as `0.1.0+<short-hash>` (e.g. `0.1.0+16caf5f`). To pin to a specific commit:
+
+```bash
+pip install "turnstile==0.1.0+16caf5f"
+```
+
 ## Usage
 
 ```python

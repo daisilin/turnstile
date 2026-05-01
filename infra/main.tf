@@ -178,10 +178,17 @@ resource "aws_iam_role_policy" "codeartifact_publish" {
         Effect = "Allow"
         Action = [
           "codeartifact:GetRepositoryEndpoint",
-          "codeartifact:PublishPackageVersion",
           "codeartifact:ReadFromRepository",
         ]
         Resource = aws_codeartifact_repository.python.arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "codeartifact:PublishPackageVersion",
+          "codeartifact:PutPackageMetadata",
+        ]
+        Resource = "${replace(aws_codeartifact_repository.python.arn, ":repository/", ":package/")}/*"
       },
       {
         Effect   = "Allow"

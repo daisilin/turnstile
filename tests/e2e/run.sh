@@ -97,5 +97,8 @@ start_turnstile
 echo "==> Running Rust e2e tests..."
 cargo test --manifest-path "$SCRIPT_DIR/Cargo.toml" -- --nocapture
 
+echo "==> Building turnstile wheel image..."
+docker build -t turnstile-wheel:local -f "$REPO_ROOT/bindings/python/Dockerfile" --target wheel "$REPO_ROOT"
+
 echo "==> Running Python e2e tests..."
 docker compose -f "$COMPOSE_FILE" run --rm --build python-e2e

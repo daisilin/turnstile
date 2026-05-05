@@ -14,7 +14,7 @@ use tracing::Instrument;
 
 use crate::audit;
 use crate::error::AppError;
-use crate::output::parse_tool_calls;
+use crate::output::{ToolCallFormat, parse_tool_calls};
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord};
 
@@ -56,18 +56,20 @@ async fn write_request_log(path: &std::path::Path, entry: &RequestLogEntry) {
 }
 
 // HF chat templates expect tool_call arguments as a JSON object, not the string that OpenAI uses.
-pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
+pub(crate) fn prepare_messages_for_template(
+    messages: &mut serde_json::Value,
+    tool_call_format: ToolCallFormat,
+) {
+    let _ = tool_call_format;
     let Some(msgs) = messages.as_array_mut() else {
         return;
     };
     for msg in msgs {
         flatten_content_parts(msg);
 
-        let Some(tool_calls) = msg.get_mut("tool_calls") else {
-            continue;
-        };
-        let Some(tool_calls) = tool_calls.as_array_mut() else {
-            continue;
+        let tool_calls = match msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
+            Some(arr) if !arr.is_empty() => arr,
+            _ => continue,
         };
         for tc in tool_calls {
             let Some(func) = tc.get_mut("function") else {
@@ -82,6 +84,7 @@ pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
         }
     }
 }
+
 
 /// When `content` is an array of content parts, concatenate all text parts into
 /// a single string. Most chat templates expect `content` to be a plain string.
@@ -145,10 +148,11 @@ struct BackendResult {
 // The original req is not mutated — only the local copies.
 pub(crate) fn serialize_request_for_template(
     req: &CreateChatCompletionRequest,
+    tool_call_format: ToolCallFormat,
 ) -> Result<(serde_json::Value, Option<serde_json::Value>), AppError> {
     let mut messages = serde_json::to_value(&req.messages)
         .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
-    prepare_messages_for_template(&mut messages);
+    prepare_messages_for_template(&mut messages, tool_call_format);
 
     let mut tools = req
         .tools
@@ -199,7 +203,7 @@ async fn call_backend(
     group_id: &str,
     response_id: &str,
 ) -> Result<BackendResult, AppError> {
-    let (messages_json, tools_json) = serialize_request_for_template(req)?;
+    let (messages_json, tools_json) = serialize_request_for_template(req, state.tool_call_format)?;
     let (prompt, input_ids) =
         render_and_tokenize(state, &messages_json, tools_json.as_ref())?;
     tracing::Span::current().record("input_tokens", input_ids.len());
@@ -349,8 +353,9 @@ pub(crate) fn build_response(
     text: &str,
     prompt_tokens: u32,
     completion_tokens: u32,
+    tool_call_format: ToolCallFormat,
 ) -> CreateChatCompletionResponse {
-    let parsed = parse_tool_calls(text);
+    let parsed = parse_tool_calls(text, tool_call_format);
     CreateChatCompletionResponse {
         id,
         object: "chat.completion".to_string(),
@@ -390,6 +395,7 @@ struct CompletionResult {
     created: u32,
     prompt_tokens: u32,
     token_texts: Vec<String>,
+    tool_call_format: ToolCallFormat,
 }
 
 #[allow(deprecated)]
@@ -453,6 +459,7 @@ async fn complete(
         created,
         prompt_tokens,
         token_texts,
+        tool_call_format: state.tool_call_format,
     })
 }
 
@@ -466,6 +473,7 @@ fn format_non_stream(cr: CompletionResult) -> Response {
         &text,
         cr.prompt_tokens,
         completion_tokens,
+        cr.tool_call_format,
     );
     Json(response).into_response()
 }

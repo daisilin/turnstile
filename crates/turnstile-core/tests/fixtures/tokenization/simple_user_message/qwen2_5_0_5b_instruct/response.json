@@ -1,21 +1,21 @@
 {
-  "id": "turnstile-fixture-system_and_user",
+  "id": "turnstile-fixture-simple_user_message",
   "choices": [
     {
       "index": 0,
       "message": {
-        "content": "2+2 is equal to 4.",
+        "content": "Hello! How can I assist you today?",
         "role": "assistant"
       },
       "finish_reason": "stop"
     }
   ],
-  "created": 1777940424,
+  "created": 1778004969,
   "model": "Qwen/Qwen2.5-0.5B-Instruct",
   "object": "chat.completion",
   "usage": {
-    "prompt_tokens": 26,
+    "prompt_tokens": 30,
     "completion_tokens": 10,
-    "total_tokens": 36
+    "total_tokens": 40
   }
 }

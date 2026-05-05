@@ -4,6 +4,7 @@ mod error;
 mod output;
 mod server;
 mod sglang;
+mod tool_calls;
 pub mod training;
 
 use std::env;
@@ -69,12 +70,14 @@ pub(crate) struct AppState {
     pub(crate) backend_url: String,
     pub(crate) http_client: reqwest::Client,
     pub(crate) audit_config: Option<Arc<audit::AuditConfig>>,
+    pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
 }
 
 fn is_local_path(model: &str) -> bool {
     model.starts_with('/')
 }
+
 
 fn load_chat_template(model: &str) -> String {
     let config_path = if is_local_path(model) {
@@ -99,10 +102,11 @@ fn load_chat_template(model: &str) -> String {
 // separators (", ", ": "). minijinja's built-in tojson uses serde_json's compact
 // format with no spaces. This custom filter matches Python's behavior so that
 // HuggingFace chat templates render identically.
-fn python_tojson(value: minijinja::Value) -> Result<minijinja::Value, minijinja::Error> {
-    struct PythonJsonFormatter;
+fn python_tojson(value: minijinja::Value, kwargs: minijinja::value::Kwargs) -> Result<minijinja::Value, minijinja::Error> {
+    kwargs.assert_all_used()?;
 
-    impl serde_json::ser::Formatter for PythonJsonFormatter {
+    struct PythonJsonCompact;
+    impl serde_json::ser::Formatter for PythonJsonCompact {
         fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
             w.write_all(b": ")
         }
@@ -123,7 +127,7 @@ fn python_tojson(value: minijinja::Value) -> Result<minijinja::Value, minijinja:
     }
 
     let mut buf = Vec::new();
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonJsonFormatter);
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonJsonCompact);
     serde::Serialize::serialize(&value, &mut ser).map_err(|e| {
         minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "cannot serialize to JSON")
             .with_source(e)
@@ -186,6 +190,7 @@ fn load_model(model: &str, backend_url: String) -> AppState {
         backend_url,
         http_client: reqwest::Client::new(),
         audit_config,
+        tool_call_format: output::ToolCallFormat::QwenToolCall,
         request_log_path: req_log_path,
     }
 }
@@ -431,7 +436,7 @@ mod tests {
                 "content": "72°F and sunny"
             }
         ]);
-        chat::prepare_messages_for_template(&mut messages);
+        chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
 
         let tmpl = state.chat_template.get_template("chat").unwrap();
         let prompt = tmpl
@@ -470,7 +475,7 @@ mod tests {
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather?"}
         ]);
-        chat::prepare_messages_for_template(&mut messages);
+        chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
 
         let tools = serde_json::json!([{
             "type": "function",
@@ -579,37 +584,25 @@ mod tests {
         assert_eq!(func["strict"], false);
     }
 
-    // Alias used in fixture filenames (tokens.<alias>.json, tokens.<alias>.txt)
-    // mapped to the HuggingFace model id. Add new entries when extending
-    // fixtures to cover additional models.
-    const MODEL_ALIASES: &[(&str, &str)] = &[
-        ("qwen2_5_0_5b_instruct", "Qwen/Qwen2.5-0.5B-Instruct"),
-    ];
+    // Model alias mapped to the HuggingFace model id and tool call format.
+    // Add new entries when extending fixtures to cover additional models.
+    use crate::output::ToolCallFormat;
 
-    fn resolve_model_alias(alias: &str) -> &'static str {
-        MODEL_ALIASES
-            .iter()
-            .find_map(|(a, m)| (*a == alias).then_some(*m))
-            .unwrap_or_else(|| panic!("unknown model alias '{alias}'; update MODEL_ALIASES"))
+    struct ModelConfig {
+        alias: &'static str,
+        hf_id: &'static str,
+        tool_format: ToolCallFormat,
     }
+
+    const MODEL_CONFIGS: &[ModelConfig] = &[
+        ModelConfig { alias: "qwen2_5_0_5b_instruct", hf_id: "Qwen/Qwen2.5-0.5B-Instruct", tool_format: ToolCallFormat::QwenToolCall },
+    ];
 
     fn fixtures_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tokenization")
     }
 
-    // Walks tests/fixtures/tokenization/<case>/ — each case has a request.json
-    // and one or more tokens.<alias>.json files. Each tokens file contains
-    // {"input_tokens": [...], "output_tokens": [...]}. The companion
-    // tokens.<alias>.txt is a human-readable detokenization of input++output.
-    //
-    // This test renders the request through turnstile's pipeline and diffs the
-    // input token IDs against the fixture. It also verifies that the .txt
-    // matches decode(input_tokens ++ output_tokens).
-    //
-    // To add a case: drop a new directory with request.json, then run
-    //   cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture
-    // with sglang running on $BACKEND_URL (default http://localhost:30000).
     #[test]
     fn tokenization_fixtures() {
         use std::collections::HashMap;
@@ -632,28 +625,29 @@ mod tests {
             let req: CreateChatCompletionRequest = serde_json::from_str(&request_str)
                 .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
 
-            let token_files = find_token_files(&path);
-            if token_files.is_empty() {
+            let model_dirs = find_model_dirs(&path);
+            if model_dirs.is_empty() {
                 failures.push(format!(
-                    "\n  fixture: {case}\n    no tokens.<alias>.json files found — run: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture",
+                    "\n  fixture: {case}\n    no model subdirectories found — run: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture",
                 ));
                 continue;
             }
-            for tokens_path in token_files {
-                let alias = token_file_alias(&tokens_path);
-                let model = resolve_model_alias(&alias);
+            for (cfg, model_dir) in model_dirs {
+                let alias = cfg.alias;
+                let model = cfg.hf_id;
                 let state = states
                     .entry(model)
                     .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
 
+                let tokens_path = model_dir.join("tokens.json");
                 let fixture: TokensFixture = serde_json::from_str(
                     &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}")),
+                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens.json: {e}")),
                 )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens: {e}"));
+                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens.json: {e}"));
 
                 let (messages, tools) =
-                    chat::serialize_request_for_template(&req).expect("serialize failed");
+                    chat::serialize_request_for_template(&req, cfg.tool_format).expect("serialize failed");
                 let (prompt, actual) =
                     chat::render_and_tokenize(state, &messages, tools.as_ref())
                         .expect("render failed");
@@ -677,13 +671,9 @@ mod tests {
                     ));
                 }
 
-                // Verify the .txt companion matches a detokenization of
-                // input_tokens ++ output_tokens.
-                let txt_path = std::path::PathBuf::from(
-                    tokens_path.to_string_lossy().trim_end_matches(".json").to_string() + ".txt",
-                );
+                let txt_path = model_dir.join("decoded.txt");
                 let expected_txt = std::fs::read_to_string(&txt_path)
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] reading {}: {e}", txt_path.display()));
+                    .unwrap_or_else(|e| panic!("[{case}/{alias}] reading decoded.txt: {e}"));
                 let mut combined = fixture.input_tokens.clone();
                 combined.extend_from_slice(&fixture.output_tokens);
                 let decoded = state
@@ -692,7 +682,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("[{case}/{alias}] decoding tokens: {e}"));
                 if decoded != expected_txt {
                     failures.push(format!(
-                        "\n  fixture: {case} [{alias}] (txt mismatch)\n    tokens.<alias>.txt does not match decode(input_tokens ++ output_tokens).\n    Regenerate with: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored\n    expected (.txt contents):\n    <<<<<\n{expected_txt}\n    >>>>>\n    actual (decoded tokens):\n    <<<<<\n{decoded}\n    >>>>>",
+                        "\n  fixture: {case} [{alias}] (txt mismatch)\n    decoded.txt does not match decode(input_tokens ++ output_tokens).\n    Regenerate with: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored\n    expected (decoded.txt):\n    <<<<<\n{expected_txt}\n    >>>>>\n    actual (decoded tokens):\n    <<<<<\n{decoded}\n    >>>>>",
                     ));
                 }
             }
@@ -707,10 +697,6 @@ mod tests {
         );
     }
 
-    // Verifies a multi-turn invariant for fixture conversations:
-    // if request x produces response y, then a follow-up request z built as
-    // x.messages + y.choices[0].message + followups.json append_messages must
-    // render tokens whose prefix is x's input tokens plus y's output tokens.
     #[test]
     fn tokenization_followup_prefix_fixtures() {
         use std::collections::HashMap;
@@ -737,15 +723,6 @@ mod tests {
                     .unwrap_or_else(|e| panic!("[{case}] reading request.json: {e}")),
             )
             .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
-            let response_value: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(path.join("response.json"))
-                    .unwrap_or_else(|e| panic!("[{case}] reading response.json: {e}")),
-            )
-            .unwrap_or_else(|e| panic!("[{case}] parsing response.json: {e}"));
-            let assistant_message = response_value
-                .pointer("/choices/0/message")
-                .unwrap_or_else(|| panic!("[{case}] response.json missing choices[0].message"))
-                .clone();
             let followups: Vec<FollowupFixture> = serde_json::from_str(
                 &std::fs::read_to_string(&followups_path).unwrap_or_else(|e| {
                     panic!("[{case}] reading {}: {e}", followups_path.display())
@@ -753,18 +730,31 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("[{case}] parsing {}: {e}", followups_path.display()));
 
-            for tokens_path in find_token_files(&path) {
-                let alias = token_file_alias(&tokens_path);
-                let model = resolve_model_alias(&alias);
+            for (cfg, model_dir) in find_model_dirs(&path) {
+                let alias = cfg.alias;
+                let model = cfg.hf_id;
                 let state = states
                     .entry(model)
                     .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
 
+                let response_path = model_dir.join("response.json");
+                assert!(response_path.exists(), "[{case}/{alias}] response.json missing");
+                let response_value: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(&response_path)
+                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading response.json: {e}")),
+                )
+                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing response.json: {e}"));
+                let assistant_message = response_value
+                    .pointer("/choices/0/message")
+                    .unwrap_or_else(|| panic!("[{case}/{alias}] response.json missing choices[0].message"))
+                    .clone();
+
+                let tokens_path = model_dir.join("tokens.json");
                 let fixture: TokensFixture = serde_json::from_str(
                     &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}")),
+                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens.json: {e}")),
                 )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens: {e}"));
+                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens.json: {e}"));
 
                 let mut prefix = fixture.input_tokens;
                 prefix.extend_from_slice(&fixture.output_tokens);
@@ -786,7 +776,7 @@ mod tests {
                             )
                         });
                     let (messages, tools) =
-                        chat::serialize_request_for_template(&req).expect("serialize failed");
+                        chat::serialize_request_for_template(&req, cfg.tool_format).expect("serialize failed");
                     let (prompt, actual) =
                         chat::render_and_tokenize(state, &messages, tools.as_ref())
                             .expect("render failed");
@@ -835,44 +825,37 @@ mod tests {
         append_messages: Vec<serde_json::Value>,
     }
 
-    fn find_token_files(case_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    fn find_model_dirs(case_dir: &std::path::Path) -> Vec<(&'static ModelConfig, std::path::PathBuf)> {
         let mut out = Vec::new();
         for entry in std::fs::read_dir(case_dir).unwrap() {
             let path = entry.unwrap().path();
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
-            if name.starts_with("tokens.") && name.ends_with(".json") {
-                out.push(path);
+            if !path.is_dir() {
+                continue;
             }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let cfg = MODEL_CONFIGS
+                .iter()
+                .find(|c| c.alias == name)
+                .unwrap_or_else(|| panic!("unknown model directory: {name}"));
+            out.push((cfg, path));
         }
-        out.sort();
+        out.sort_by(|a, b| a.0.alias.cmp(b.0.alias));
         out
     }
 
-    fn token_file_alias(path: &std::path::Path) -> String {
-        let name = path.file_name().unwrap().to_str().unwrap();
-        name.trim_start_matches("tokens.")
-            .trim_end_matches(".json")
-            .to_string()
-    }
-
-    // Regenerates tokens.<alias>.json and tokens.<alias>.txt for every fixture
-    // across every alias in MODEL_ALIASES. Queries sglang's /tokenize for the
-    // authoritative input token IDs, runs /generate for output tokens, and
-    // decodes the combined sequence for the .txt companion.
-    // Requires sglang running (make e2e-up). Marked #[ignore] so it only runs
-    // on explicit opt-in.
     #[test]
     #[ignore]
     fn regenerate_tokenization_fixtures() {
         use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 
-        let backend = std::env::var("BACKEND_URL")
-            .unwrap_or_else(|_| "http://localhost:30000".into());
         let client = reqwest::blocking::Client::new();
         let dir = fixtures_dir();
 
-        for (alias, model) in MODEL_ALIASES {
-            let state = load_model(model, backend.clone());
+        for cfg in MODEL_CONFIGS {
+            let env_key = format!("BACKEND_URL_{}", cfg.alias.to_uppercase());
+            let backend = std::env::var(&env_key)
+                .unwrap_or_else(|_| "http://localhost:30000".into());
+            let state = load_model(cfg.hf_id, backend.clone());
 
             for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
                 let path = entry.unwrap().path();
@@ -885,14 +868,14 @@ mod tests {
                 let req: CreateChatCompletionRequest =
                     serde_json::from_str(&request_str).unwrap();
                 let (messages, tools) =
-                    chat::serialize_request_for_template(&req).expect("serialize failed");
+                    chat::serialize_request_for_template(&req, cfg.tool_format).expect("serialize failed");
                 let (prompt, _) =
                     chat::render_and_tokenize(&state, &messages, tools.as_ref())
                         .expect("render failed");
 
                 let resp = client
                     .post(format!("{backend}/tokenize"))
-                    .json(&serde_json::json!({"model": model, "prompt": prompt}))
+                    .json(&serde_json::json!({"model": cfg.hf_id, "prompt": prompt}))
                     .send()
                     .expect("sglang /tokenize request failed");
                 let body: serde_json::Value = resp.json().unwrap();
@@ -916,16 +899,19 @@ mod tests {
                     .post(format!("{backend}/generate"))
                     .json(&gen_req)
                     .send()
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] generate request failed: {e}"));
+                    .unwrap_or_else(|e| panic!("[{case}/{}] generate request failed: {e}", cfg.alias));
                 let gen_data: GenerateResponse = gen_resp.json()
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] generate response parse: {e}"));
+                    .unwrap_or_else(|e| panic!("[{case}/{}] generate response parse: {e}", cfg.alias));
 
                 let fixture = TokensFixture {
                     input_tokens: input_tokens.clone(),
                     output_tokens: gen_data.output_ids,
                 };
 
-                let json_path = path.join(format!("tokens.{alias}.json"));
+                let model_dir = path.join(cfg.alias);
+                std::fs::create_dir_all(&model_dir).unwrap();
+
+                let json_path = model_dir.join("tokens.json");
                 std::fs::write(
                     &json_path,
                     serde_json::to_string(&fixture).unwrap() + "\n",
@@ -935,28 +921,22 @@ mod tests {
                 let mut combined = fixture.input_tokens.clone();
                 combined.extend_from_slice(&fixture.output_tokens);
                 let decoded = state.tokenizer.decode(&combined, false).unwrap();
-                let txt_path = path.join(format!("tokens.{alias}.txt"));
-                std::fs::write(&txt_path, &decoded).unwrap();
+                std::fs::write(model_dir.join("decoded.txt"), &decoded).unwrap();
 
                 eprintln!(
-                    "[{case}/{alias}] wrote {} input + {} output tokens to {}",
+                    "[{case}/{}] wrote {} input + {} output tokens",
+                    cfg.alias,
                     fixture.input_tokens.len(),
                     fixture.output_tokens.len(),
-                    json_path.display()
                 );
             }
         }
     }
 
-    // Builds response.json for every fixture by calling chat::build_response
-    // (the same function used by chat_completions_non_stream). Does not require
-    // sglang. Marked #[ignore] so it only runs on explicit opt-in.
     #[test]
     #[ignore]
     fn regenerate_response_fixtures() {
-        use std::collections::HashMap;
         let dir = fixtures_dir();
-        let mut states: HashMap<&'static str, AppState> = HashMap::new();
 
         for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
             let path = entry.unwrap().path();
@@ -970,23 +950,20 @@ mod tests {
             let req: CreateChatCompletionRequest =
                 serde_json::from_str(&request_str).unwrap();
 
-            for tokens_path in find_token_files(&path) {
-                let alias = token_file_alias(&tokens_path);
-                let model = resolve_model_alias(&alias);
-                let state = states
-                    .entry(model)
-                    .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
+            for (cfg, model_dir) in find_model_dirs(&path) {
+                let state = load_model(cfg.hf_id, "http://localhost:30000".into());
 
+                let tokens_path = model_dir.join("tokens.json");
                 let fixture: TokensFixture = serde_json::from_str(
                     &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}")),
+                        .unwrap_or_else(|e| panic!("[{case}/{}] reading tokens.json: {e}", cfg.alias)),
                 )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens: {e}"));
+                .unwrap_or_else(|e| panic!("[{case}/{}] parsing tokens.json: {e}", cfg.alias));
 
                 let text = state
                     .tokenizer
                     .decode(&fixture.output_tokens, true)
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] decode: {e}"));
+                    .unwrap_or_else(|e| panic!("[{case}/{}] decode: {e}", cfg.alias));
 
                 let response = chat::build_response(
                     format!("turnstile-fixture-{case}"),
@@ -994,9 +971,10 @@ mod tests {
                     &text,
                     fixture.input_tokens.len() as u32,
                     fixture.output_tokens.len() as u32,
+                    cfg.tool_format,
                 );
 
-                let response_path = path.join("response.json");
+                let response_path = model_dir.join("response.json");
                 std::fs::write(
                     &response_path,
                     serde_json::to_string_pretty(&response).unwrap() + "\n",
@@ -1004,15 +982,14 @@ mod tests {
                 .unwrap();
 
                 eprintln!(
-                    "[{case}/{alias}] wrote response to {}",
+                    "[{case}/{}] wrote response to {}",
+                    cfg.alias,
                     response_path.display()
                 );
             }
         }
     }
 
-    // Verifies that response.json matches what chat::build_response produces
-    // from the fixture's output tokens.
     #[test]
     fn response_fixtures() {
         use std::collections::HashMap;
@@ -1030,28 +1007,27 @@ mod tests {
             }
             let case = path.file_name().unwrap().to_string_lossy().into_owned();
 
-            let response_path = path.join("response.json");
-            if !response_path.exists() {
-                continue;
-            }
-
             let request_str = std::fs::read_to_string(path.join("request.json"))
                 .unwrap_or_else(|e| panic!("[{case}] request.json: {e}"));
             let req: CreateChatCompletionRequest =
                 serde_json::from_str(&request_str).unwrap();
 
-            for tokens_path in find_token_files(&path) {
-                let alias = token_file_alias(&tokens_path);
-                let model = resolve_model_alias(&alias);
+            for (cfg, model_dir) in find_model_dirs(&path) {
+                let alias = cfg.alias;
+                let model = cfg.hf_id;
                 let state = states
                     .entry(model)
                     .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
 
+                let response_path = model_dir.join("response.json");
+                assert!(response_path.exists(), "[{case}/{alias}] response.json missing");
+
+                let tokens_path = model_dir.join("tokens.json");
                 let fixture: TokensFixture = serde_json::from_str(
                     &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}")),
+                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens.json: {e}")),
                 )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens: {e}"));
+                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens.json: {e}"));
 
                 let text = state
                     .tokenizer
@@ -1064,6 +1040,7 @@ mod tests {
                     &text,
                     fixture.input_tokens.len() as u32,
                     fixture.output_tokens.len() as u32,
+                    cfg.tool_format,
                 );
 
                 let expected: serde_json::Value =
@@ -1073,7 +1050,6 @@ mod tests {
 
                 case_count += 1;
 
-                // Compare all fields except "created" (timestamp varies)
                 let mut expected_cmp = expected.clone();
                 let mut actual_cmp = actual_val.clone();
                 expected_cmp.as_object_mut().unwrap().remove("created");
@@ -1136,7 +1112,7 @@ mod tests {
                 "content": "65°F"
             }
         ]);
-        chat::prepare_messages_for_template(&mut messages);
+        chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
 
         let tmpl = state.chat_template.get_template("chat").unwrap();
         let prompt = tmpl
@@ -1158,5 +1134,6 @@ mod tests {
             "should render two tool responses, got:\n{prompt}"
         );
     }
+
 
 }

@@ -4,22 +4,22 @@
     {
       "index": 0,
       "message": {
-        "role": "assistant",
         "tool_calls": [
           {
-            "id": "call_0",
             "type": "function",
+            "id": "call_0",
             "function": {
               "name": "add",
               "arguments": "{\"a\":1,\"b\":2}"
             }
           }
-        ]
+        ],
+        "role": "assistant"
       },
       "finish_reason": "tool_calls"
     }
   ],
-  "created": 1777940424,
+  "created": 1778004983,
   "model": "Qwen/Qwen2.5-0.5B-Instruct",
   "object": "chat.completion",
   "usage": {

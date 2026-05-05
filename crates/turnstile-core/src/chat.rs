@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use serde::Serialize;
 use tokio_stream::StreamExt;
 use tracing::Instrument;
 
@@ -16,6 +17,43 @@ use crate::error::AppError;
 use crate::output::parse_tool_calls;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord};
+
+#[derive(Serialize)]
+struct RequestLogEntry {
+    timestamp: u64,
+    group_id: String,
+    model: String,
+    messages: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<serde_json::Value>,
+    rendered_prompt: String,
+    output: String,
+    input_tokens: usize,
+    output_tokens: usize,
+}
+
+async fn write_request_log(path: &std::path::Path, entry: &RequestLogEntry) {
+    use tokio::io::AsyncWriteExt;
+
+    let Ok(mut line) = serde_json::to_string(entry) else {
+        tracing::warn!("failed to serialize request log entry");
+        return;
+    };
+    line.push('\n');
+
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await;
+    match file {
+        Ok(mut f) => {
+            let _ = f.write_all(line.as_bytes()).await;
+            let _ = f.flush().await;
+        }
+        Err(e) => tracing::warn!(error = %e, "failed to open request log file"),
+    }
+}
 
 // HF chat templates expect tool_call arguments as a JSON object, not the string that OpenAI uses.
 pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
@@ -99,6 +137,7 @@ struct BackendResult {
     input_ids: Vec<u32>,
     output_ids: Vec<u32>,
     logprobs: Vec<f64>,
+    rendered_prompt: String,
 }
 
 // Copies req.messages and req.tools into owned JSON values and applies the
@@ -229,6 +268,8 @@ async fn call_backend(
         "chat completion finished"
     );
 
+    let rendered_prompt = prompt.clone();
+
     if let Some(cfg) = &state.audit_config {
         let audit_input = audit::AuditInput {
             config: std::sync::Arc::clone(cfg),
@@ -249,6 +290,7 @@ async fn call_backend(
         input_ids,
         output_ids,
         logprobs,
+        rendered_prompt,
     })
 }
 
@@ -376,13 +418,40 @@ async fn complete(
         token_texts.push(with_token[prefix.len()..].to_string());
     }
 
+    let prompt_tokens = result.input_ids.len() as u32;
+    let output_token_count = result.output_ids.len();
+
     record_request(state, group_id, &req.model, &result);
+
+    if let Some(ref log_path) = state.request_log_path {
+        let messages_json = serde_json::to_value(&req.messages).unwrap_or_default();
+        let tools_json = req.tools.as_ref().and_then(|t| serde_json::to_value(t).ok());
+        let output_text: String = token_texts.concat();
+        let entry = RequestLogEntry {
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            group_id: group_id.0.clone(),
+            model: req.model.clone(),
+            messages: messages_json,
+            tools: tools_json,
+            rendered_prompt: result.rendered_prompt,
+            output: output_text,
+            input_tokens: prompt_tokens as usize,
+            output_tokens: output_token_count,
+        };
+        let path = log_path.clone();
+        tokio::spawn(async move {
+            write_request_log(&path, &entry).await;
+        });
+    }
 
     Ok(CompletionResult {
         id,
         model: req.model.clone(),
         created,
-        prompt_tokens: result.input_ids.len() as u32,
+        prompt_tokens,
         token_texts,
     })
 }

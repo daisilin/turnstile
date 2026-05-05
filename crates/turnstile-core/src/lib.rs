@@ -44,6 +44,10 @@ fn audit_log_path() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("turnstile-audit.jsonl"))
 }
 
+fn request_log_path() -> Option<std::path::PathBuf> {
+    env::var("TURNSTILE_REQUEST_LOG").ok().map(std::path::PathBuf::from)
+}
+
 #[derive(Clone, Debug)]
 struct GroupId(String);
 
@@ -65,6 +69,7 @@ pub(crate) struct AppState {
     pub(crate) backend_url: String,
     pub(crate) http_client: reqwest::Client,
     pub(crate) audit_config: Option<Arc<audit::AuditConfig>>,
+    pub(crate) request_log_path: Option<std::path::PathBuf>,
 }
 
 fn is_local_path(model: &str) -> bool {
@@ -169,6 +174,11 @@ fn load_model(model: &str, backend_url: String) -> AppState {
         None
     };
 
+    let req_log_path = request_log_path();
+    if let Some(ref p) = req_log_path {
+        tracing::info!(path = %p.display(), "request logging enabled");
+    }
+
     AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
@@ -176,6 +186,7 @@ fn load_model(model: &str, backend_url: String) -> AppState {
         backend_url,
         http_client: reqwest::Client::new(),
         audit_config,
+        request_log_path: req_log_path,
     }
 }
 

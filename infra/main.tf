@@ -112,7 +112,7 @@ resource "aws_launch_template" "runner" {
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {
-      volume_size = 50
+      volume_size = 500
       volume_type = "gp3"
     }
   }

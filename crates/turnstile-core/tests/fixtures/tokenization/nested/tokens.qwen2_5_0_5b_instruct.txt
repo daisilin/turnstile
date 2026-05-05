@@ -1,0 +1,6 @@
+<|im_start|>system
+You are a helpful assistant that can interact with a computer shell to solve programming tasks.<|im_end|>
+<|im_start|>user
+test 123<|im_end|>
+<|im_start|>assistant
+123<|im_end|>

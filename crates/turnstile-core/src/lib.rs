@@ -621,7 +621,14 @@ mod tests {
             let req: CreateChatCompletionRequest = serde_json::from_str(&request_str)
                 .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
 
-            for tokens_path in find_token_files(&path) {
+            let token_files = find_token_files(&path);
+            if token_files.is_empty() {
+                failures.push(format!(
+                    "\n  fixture: {case}\n    no tokens.<alias>.json files found — run: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture",
+                ));
+                continue;
+            }
+            for tokens_path in token_files {
                 let alias = token_file_alias(&tokens_path);
                 let model = resolve_model_alias(&alias);
                 let state = states

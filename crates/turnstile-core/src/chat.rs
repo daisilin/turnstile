@@ -23,6 +23,8 @@ pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
         return;
     };
     for msg in msgs {
+        flatten_content_parts(msg);
+
         let Some(tool_calls) = msg.get_mut("tool_calls") else {
             continue;
         };
@@ -41,6 +43,27 @@ pub(crate) fn prepare_messages_for_template(messages: &mut serde_json::Value) {
             }
         }
     }
+}
+
+/// When `content` is an array of content parts, concatenate all text parts into
+/// a single string. Most chat templates expect `content` to be a plain string.
+/// See vLLM's _parse_chat_message_content_parts: https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/chat_utils.py
+fn flatten_content_parts(msg: &mut serde_json::Value) {
+    let Some(content) = msg.get("content") else {
+        return;
+    };
+    let Some(parts) = content.as_array() else {
+        return;
+    };
+    let mut text = String::new();
+    for part in parts {
+        if part.get("type").and_then(|t| t.as_str()) == Some("text")
+            && let Some(t) = part.get("text").and_then(|t| t.as_str())
+        {
+            text.push_str(t);
+        }
+    }
+    msg["content"] = serde_json::Value::String(text);
 }
 
 // sglang runs pydantic model_dump() on tool definitions before passing them to the

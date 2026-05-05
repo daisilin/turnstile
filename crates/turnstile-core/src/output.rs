@@ -1,0 +1,150 @@
+use async_openai::types::chat::{
+    ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls, FinishReason, FunctionCall,
+};
+
+/// Parsed representation of model output that may contain tool calls.
+pub(crate) struct ParsedOutput {
+    pub(crate) content: Option<String>,
+    pub(crate) tool_calls: Option<Vec<ChatCompletionMessageToolCalls>>,
+    pub(crate) finish_reason: FinishReason,
+}
+
+/// Parses `<tool_call>...</tool_call>` XML blocks from model output into structured tool calls.
+/// Returns the remaining text content (if any) and parsed tool calls.
+pub(crate) fn parse_tool_calls(text: &str) -> ParsedOutput {
+    let mut tool_calls: Vec<ChatCompletionMessageToolCalls> = Vec::new();
+    let mut remaining = String::new();
+    let mut search_from = 0;
+    let mut call_index = 0u32;
+
+    while let Some(start) = text[search_from..].find("<tool_call>") {
+        let abs_start = search_from + start;
+        remaining.push_str(&text[search_from..abs_start]);
+
+        let after_tag = abs_start + "<tool_call>".len();
+        if let Some(end) = text[after_tag..].find("</tool_call>") {
+            let abs_end = after_tag + end;
+            let body = text[after_tag..abs_end].trim();
+
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) {
+                let name = parsed
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = parsed
+                    .get("arguments")
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "{}".to_string());
+                let id = format!("call_{call_index}");
+                call_index += 1;
+                tool_calls.push(ChatCompletionMessageToolCalls::Function(
+                    ChatCompletionMessageToolCall {
+                        id,
+                        function: FunctionCall { name, arguments },
+                    },
+                ));
+            } else {
+                remaining.push_str(&text[abs_start..abs_end + "</tool_call>".len()]);
+            }
+            search_from = abs_end + "</tool_call>".len();
+        } else {
+            remaining.push_str(&text[abs_start..]);
+            search_from = text.len();
+        }
+    }
+    remaining.push_str(&text[search_from..]);
+
+    let content_trimmed = remaining.trim().to_string();
+    let content = if content_trimmed.is_empty() {
+        None
+    } else {
+        Some(content_trimmed)
+    };
+
+    if tool_calls.is_empty() {
+        ParsedOutput {
+            content: Some(text.to_string()),
+            tool_calls: None,
+            finish_reason: FinishReason::Stop,
+        }
+    } else {
+        ParsedOutput {
+            content,
+            tool_calls: Some(tool_calls),
+            finish_reason: FinishReason::ToolCalls,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_tool_call() {
+        let text = "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>";
+        let parsed = parse_tool_calls(text);
+        assert_eq!(parsed.content, None);
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.tool_calls.unwrap();
+        assert_eq!(tool_calls.len(), 1);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.id, "call_0");
+                assert_eq!(tc.function.name, "add");
+                assert_eq!(tc.function.arguments, "{\"a\":1,\"b\":2}");
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+
+    #[test]
+    fn multiple_tool_calls() {
+        let text = "<tool_call>\n{\"name\": \"foo\", \"arguments\": {}}\n</tool_call>\n<tool_call>\n{\"name\": \"bar\", \"arguments\": {\"x\": 1}}\n</tool_call>";
+        let parsed = parse_tool_calls(text);
+        assert_eq!(parsed.content, None);
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.tool_calls.unwrap();
+        assert_eq!(tool_calls.len(), 2);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.id, "call_0");
+                assert_eq!(tc.function.name, "foo");
+            }
+            _ => panic!("expected Function variant"),
+        }
+        match &tool_calls[1] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.id, "call_1");
+                assert_eq!(tc.function.name, "bar");
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+
+    #[test]
+    fn no_tool_calls() {
+        let text = "Hello, how can I help you?";
+        let parsed = parse_tool_calls(text);
+        assert_eq!(parsed.content, Some(text.to_string()));
+        assert_eq!(parsed.tool_calls, None);
+        assert_eq!(parsed.finish_reason, FinishReason::Stop);
+    }
+
+    #[test]
+    fn tool_call_with_surrounding_text() {
+        let text = "Let me call a tool.\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"q\": \"test\"}}\n</tool_call>\nDone.";
+        let parsed = parse_tool_calls(text);
+        assert_eq!(parsed.content, Some("Let me call a tool.\n\nDone.".to_string()));
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.tool_calls.unwrap();
+        assert_eq!(tool_calls.len(), 1);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.function.name, "search");
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+}

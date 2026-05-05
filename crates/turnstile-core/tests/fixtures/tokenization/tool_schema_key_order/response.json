@@ -4,10 +4,19 @@
     {
       "index": 0,
       "message": {
-        "content": "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>",
-        "role": "assistant"
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "id": "call_0",
+            "type": "function",
+            "function": {
+              "name": "add",
+              "arguments": "{\"a\":1,\"b\":2}"
+            }
+          }
+        ]
       },
-      "finish_reason": "stop"
+      "finish_reason": "tool_calls"
     }
   ],
   "created": 1777940424,

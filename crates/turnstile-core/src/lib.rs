@@ -1,6 +1,7 @@
 mod audit;
 mod chat;
 mod error;
+mod output;
 mod server;
 mod sglang;
 pub mod training;

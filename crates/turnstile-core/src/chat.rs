@@ -13,6 +13,7 @@ use tracing::Instrument;
 
 use crate::audit;
 use crate::error::AppError;
+use crate::output::parse_tool_calls;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord};
 
@@ -284,6 +285,7 @@ pub(crate) fn build_response(
     prompt_tokens: u32,
     completion_tokens: u32,
 ) -> CreateChatCompletionResponse {
+    let parsed = parse_tool_calls(text);
     CreateChatCompletionResponse {
         id,
         object: "chat.completion".to_string(),
@@ -296,14 +298,14 @@ pub(crate) fn build_response(
             index: 0,
             message: ChatCompletionResponseMessage {
                 role: Role::Assistant,
-                content: Some(text.to_string()),
+                content: parsed.content,
                 refusal: None,
-                tool_calls: None,
+                tool_calls: parsed.tool_calls,
                 annotations: None,
                 function_call: None,
                 audio: None,
             },
-            finish_reason: Some(FinishReason::Stop),
+            finish_reason: Some(parsed.finish_reason),
             logprobs: None,
         }],
         usage: Some(CompletionUsage {

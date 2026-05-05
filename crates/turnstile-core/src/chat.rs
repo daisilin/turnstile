@@ -75,7 +75,6 @@ struct BackendResult {
     input_ids: Vec<u32>,
     output_ids: Vec<u32>,
     logprobs: Vec<f64>,
-    text: String,
 }
 
 // Copies req.messages and req.tools into owned JSON values and applies the
@@ -199,11 +198,6 @@ async fn call_backend(
         output_ids.len(),
     );
 
-    let text = state
-        .tokenizer
-        .decode(&output_ids, true)
-        .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
-
     tracing::Span::current().record("output_tokens", output_ids.len());
     tracing::debug!(
         prompt_tokens = input_ids.len(),
@@ -231,7 +225,6 @@ async fn call_backend(
         input_ids,
         output_ids,
         logprobs,
-        text,
     })
 }
 
@@ -271,10 +264,12 @@ pub async fn chat_completions(
     );
 
     async {
-        if req.stream == Some(true) {
-            chat_completions_stream(&state, &group_id, &req).await
+        let stream = req.stream == Some(true);
+        let cr = complete(&state, &group_id, &req).await?;
+        if stream {
+            Ok(format_stream(cr))
         } else {
-            chat_completions_non_stream(&state, &group_id, &req).await
+            Ok(format_non_stream(cr))
         }
     }
     .instrument(span)
@@ -282,30 +277,26 @@ pub async fn chat_completions(
 }
 
 #[allow(deprecated)]
-async fn chat_completions_non_stream(
-    state: &AppState,
-    group_id: &GroupId,
-    req: &CreateChatCompletionRequest,
-) -> Result<Response, AppError> {
-    let response_id = format!("turnstile-{}", uuid::Uuid::new_v4());
-    let result = call_backend(state, req, &group_id.0, &response_id).await?;
-
-    let prompt_tokens = result.input_ids.len() as u32;
-    let completion_tokens = result.output_ids.len() as u32;
-
-    let response = CreateChatCompletionResponse {
-        id: response_id,
+pub(crate) fn build_response(
+    id: String,
+    model: &str,
+    text: &str,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+) -> CreateChatCompletionResponse {
+    CreateChatCompletionResponse {
+        id,
         object: "chat.completion".to_string(),
         created: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as u32,
-        model: req.model.clone(),
+        model: model.to_string(),
         choices: vec![ChatChoice {
             index: 0,
             message: ChatCompletionResponseMessage {
                 role: Role::Assistant,
-                content: Some(result.text.clone()),
+                content: Some(text.to_string()),
                 refusal: None,
                 tool_calls: None,
                 annotations: None,
@@ -323,28 +314,30 @@ async fn chat_completions_non_stream(
         }),
         service_tier: None,
         system_fingerprint: None,
-    };
+    }
+}
 
-    record_request(state, group_id, &req.model, &result);
-
-    Ok(Json(response).into_response())
+struct CompletionResult {
+    id: String,
+    model: String,
+    created: u32,
+    prompt_tokens: u32,
+    token_texts: Vec<String>,
 }
 
 #[allow(deprecated)]
-async fn chat_completions_stream(
+async fn complete(
     state: &AppState,
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
-) -> Result<Response, AppError> {
+) -> Result<CompletionResult, AppError> {
     let id = format!("turnstile-{}", uuid::Uuid::new_v4());
     let result = call_backend(state, req, &group_id.0, &id).await?;
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as u32;
-    let model = req.model.clone();
 
-    // Decode each output token individually to get per-token text chunks.
     let mut token_texts: Vec<String> = Vec::with_capacity(result.output_ids.len());
     for (i, _) in result.output_ids.iter().enumerate() {
         let prefix = state
@@ -360,15 +353,39 @@ async fn chat_completions_stream(
 
     record_request(state, group_id, &req.model, &result);
 
-    let mut chunks: Vec<CreateChatCompletionStreamResponse> =
-        Vec::with_capacity(token_texts.len() + 2);
-
-    // First chunk: role announcement
-    chunks.push(CreateChatCompletionStreamResponse {
-        id: id.clone(),
-        object: "chat.completion.chunk".to_string(),
+    Ok(CompletionResult {
+        id,
+        model: req.model.clone(),
         created,
-        model: model.clone(),
+        prompt_tokens: result.input_ids.len() as u32,
+        token_texts,
+    })
+}
+
+#[allow(deprecated)]
+fn format_non_stream(cr: CompletionResult) -> Response {
+    let text: String = cr.token_texts.concat();
+    let completion_tokens = cr.token_texts.len() as u32;
+    let response = build_response(
+        cr.id,
+        &cr.model,
+        &text,
+        cr.prompt_tokens,
+        completion_tokens,
+    );
+    Json(response).into_response()
+}
+
+#[allow(deprecated)]
+fn format_stream(cr: CompletionResult) -> Response {
+    let mut chunks: Vec<CreateChatCompletionStreamResponse> =
+        Vec::with_capacity(cr.token_texts.len() + 2);
+
+    chunks.push(CreateChatCompletionStreamResponse {
+        id: cr.id.clone(),
+        object: "chat.completion.chunk".to_string(),
+        created: cr.created,
+        model: cr.model.clone(),
         choices: vec![ChatChoiceStream {
             index: 0,
             delta: ChatCompletionStreamResponseDelta {
@@ -386,13 +403,12 @@ async fn chat_completions_stream(
         system_fingerprint: None,
     });
 
-    // Content chunks: one per token
-    for text in &token_texts {
+    for text in &cr.token_texts {
         chunks.push(CreateChatCompletionStreamResponse {
-            id: id.clone(),
+            id: cr.id.clone(),
             object: "chat.completion.chunk".to_string(),
-            created,
-            model: model.clone(),
+            created: cr.created,
+            model: cr.model.clone(),
             choices: vec![ChatChoiceStream {
                 index: 0,
                 delta: ChatCompletionStreamResponseDelta {
@@ -411,12 +427,11 @@ async fn chat_completions_stream(
         });
     }
 
-    // Final chunk: finish_reason
     chunks.push(CreateChatCompletionStreamResponse {
-        id: id.clone(),
+        id: cr.id.clone(),
         object: "chat.completion.chunk".to_string(),
-        created,
-        model: model.clone(),
+        created: cr.created,
+        model: cr.model.clone(),
         choices: vec![ChatChoiceStream {
             index: 0,
             delta: ChatCompletionStreamResponseDelta {
@@ -442,5 +457,5 @@ async fn chat_completions_stream(
         .chain(tokio_stream::once(Event::default().data("[DONE]")))
         .map(Ok::<_, std::convert::Infallible>);
 
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()).into_response())
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
 }

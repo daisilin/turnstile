@@ -1,0 +1,21 @@
+{
+  "id": "turnstile-fixture-simple_user_message",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "content": "Hello! How can I assist you today?",
+        "role": "assistant"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "created": 1777940424,
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 30,
+    "completion_tokens": 10,
+    "total_tokens": 40
+  }
+}

@@ -27,3 +27,4 @@ What's the weather in SF?<|im_end|>
 <|im_start|>assistant
 The weather in SF is 72F and sunny.<|im_end|>
 <|im_start|>assistant
+That's great to hear! Do you have any other questions about the weather?<|im_end|>

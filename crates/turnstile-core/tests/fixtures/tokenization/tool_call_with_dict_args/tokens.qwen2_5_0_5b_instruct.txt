@@ -25,3 +25,4 @@ What's the weather in San Francisco?<|im_end|>
 18 degrees and foggy
 </tool_response><|im_end|>
 <|im_start|>assistant
+The weather in San Francisco is 18 degrees Celsius with foggy conditions.<|im_end|>

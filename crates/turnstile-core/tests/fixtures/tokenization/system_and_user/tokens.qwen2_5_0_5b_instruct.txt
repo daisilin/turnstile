@@ -3,3 +3,4 @@ You are a helpful assistant.<|im_end|>
 <|im_start|>user
 What is 2+2?<|im_end|>
 <|im_start|>assistant
+2+2 is equal to 4.<|im_end|>

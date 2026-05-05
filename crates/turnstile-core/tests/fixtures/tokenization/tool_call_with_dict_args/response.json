@@ -1,0 +1,21 @@
+{
+  "id": "turnstile-fixture-tool_call_with_dict_args",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "content": "The weather in San Francisco is 18 degrees Celsius with foggy conditions.",
+        "role": "assistant"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "created": 1777940424,
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 254,
+    "completion_tokens": 17,
+    "total_tokens": 271
+  }
+}

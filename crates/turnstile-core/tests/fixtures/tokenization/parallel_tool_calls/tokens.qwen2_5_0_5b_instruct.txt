@@ -31,3 +31,4 @@ Weather in SF and NYC?<|im_end|>
 65F
 </tool_response><|im_end|>
 <|im_start|>assistant
+The current temperature in San Francisco is 72 degrees Fahrenheit, while in New York City it's 65 degrees Fahrenheit.<|im_end|>

@@ -1,0 +1,21 @@
+{
+  "id": "turnstile-fixture-tool_schema_key_order",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "content": "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>",
+        "role": "assistant"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "created": 1777940424,
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 182,
+    "completion_tokens": 25,
+    "total_tokens": 207
+  }
+}

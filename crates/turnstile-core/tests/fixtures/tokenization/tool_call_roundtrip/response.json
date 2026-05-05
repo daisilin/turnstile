@@ -1,0 +1,21 @@
+{
+  "id": "turnstile-fixture-tool_call_roundtrip",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "content": "That's great to hear! Do you have any other questions about the weather?",
+        "role": "assistant"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "created": 1777940424,
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 224,
+    "completion_tokens": 17,
+    "total_tokens": 241
+  }
+}

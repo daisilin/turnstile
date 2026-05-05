@@ -689,10 +689,132 @@ mod tests {
         );
     }
 
+    // Verifies a multi-turn invariant for fixture conversations:
+    // if request x produces response y, then a follow-up request z built as
+    // x.messages + y.choices[0].message + followups.json append_messages must
+    // render tokens whose prefix is x's input tokens plus y's output tokens.
+    #[test]
+    fn tokenization_followup_prefix_fixtures() {
+        use std::collections::HashMap;
+        let dir = fixtures_dir();
+        let mut states: HashMap<&'static str, AppState> = HashMap::new();
+        let mut failures: Vec<String> = Vec::new();
+        let mut case_count = 0;
+
+        for entry in std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", dir.display()))
+        {
+            let path = entry.unwrap().path();
+            if !path.is_dir() {
+                continue;
+            }
+            let case = path.file_name().unwrap().to_string_lossy().into_owned();
+            let followups_path = path.join("followups.json");
+            if !followups_path.exists() {
+                continue;
+            }
+
+            let request_value: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(path.join("request.json"))
+                    .unwrap_or_else(|e| panic!("[{case}] reading request.json: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
+            let response_value: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(path.join("response.json"))
+                    .unwrap_or_else(|e| panic!("[{case}] reading response.json: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("[{case}] parsing response.json: {e}"));
+            let assistant_message = response_value
+                .pointer("/choices/0/message")
+                .unwrap_or_else(|| panic!("[{case}] response.json missing choices[0].message"))
+                .clone();
+            let followups: Vec<FollowupFixture> = serde_json::from_str(
+                &std::fs::read_to_string(&followups_path).unwrap_or_else(|e| {
+                    panic!("[{case}] reading {}: {e}", followups_path.display())
+                }),
+            )
+            .unwrap_or_else(|e| panic!("[{case}] parsing {}: {e}", followups_path.display()));
+
+            for tokens_path in find_token_files(&path) {
+                let alias = token_file_alias(&tokens_path);
+                let model = resolve_model_alias(&alias);
+                let state = states
+                    .entry(model)
+                    .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
+
+                let fixture: TokensFixture = serde_json::from_str(
+                    &std::fs::read_to_string(&tokens_path)
+                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens: {e}")),
+                )
+                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens: {e}"));
+
+                let mut prefix = fixture.input_tokens;
+                prefix.extend_from_slice(&fixture.output_tokens);
+
+                for followup in &followups {
+                    let mut followup_request_value = request_value.clone();
+                    let messages = followup_request_value
+                        .get_mut("messages")
+                        .and_then(serde_json::Value::as_array_mut)
+                        .unwrap_or_else(|| panic!("[{case}] request.json missing messages array"));
+                    messages.push(assistant_message.clone());
+                    messages.extend(followup.append_messages.iter().cloned());
+
+                    let req: CreateChatCompletionRequest =
+                        serde_json::from_value(followup_request_value).unwrap_or_else(|e| {
+                            panic!(
+                                "[{case}/{alias}/{}] parsing follow-up request: {e}",
+                                followup.name
+                            )
+                        });
+                    let (messages, tools) =
+                        chat::serialize_request_for_template(&req).expect("serialize failed");
+                    let (prompt, actual) =
+                        chat::render_and_tokenize(state, &messages, tools.as_ref())
+                            .expect("render failed");
+                    case_count += 1;
+
+                    if !actual.starts_with(&prefix) {
+                        let div = prefix
+                            .iter()
+                            .zip(actual.iter())
+                            .position(|(a, b)| a != b)
+                            .unwrap_or_else(|| prefix.len().min(actual.len()));
+                        let start = div.saturating_sub(10);
+                        let exp_end = (div + 10).min(prefix.len());
+                        let act_end = (div + 10).min(actual.len());
+                        failures.push(format!(
+                            "\n  fixture: {case} [{alias}/{}]\n    expected prefix: {} tokens\n    actual:          {} tokens\n    first divergence at index {div}\n    expected_prefix[{start}..{exp_end}]: {:?}\n    actual[{start}..{act_end}]:          {:?}\n    rendered follow-up prompt:\n    <<<<<\n{prompt}\n    >>>>>",
+                            followup.name,
+                            prefix.len(),
+                            actual.len(),
+                            &prefix[start..exp_end],
+                            &actual[start..act_end],
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(case_count > 0, "no follow-up fixture pairs found in {}", dir.display());
+        assert!(
+            failures.is_empty(),
+            "tokenization follow-up prefix failures ({}):{}",
+            failures.len(),
+            failures.join("")
+        );
+    }
+
     #[derive(serde::Deserialize, serde::Serialize)]
     struct TokensFixture {
         input_tokens: Vec<u32>,
         output_tokens: Vec<u32>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FollowupFixture {
+        name: String,
+        append_messages: Vec<serde_json::Value>,
     }
 
     fn find_token_files(case_dir: &std::path::Path) -> Vec<std::path::PathBuf> {

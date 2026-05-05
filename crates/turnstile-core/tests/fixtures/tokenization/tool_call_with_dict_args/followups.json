@@ -1,0 +1,8 @@
+[
+  {
+    "name": "user_followup",
+    "append_messages": [
+      {"role": "user", "content": "What about tomorrow?"}
+    ]
+  }
+]

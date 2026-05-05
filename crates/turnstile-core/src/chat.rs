@@ -1,8 +1,10 @@
 use async_openai::types::chat::{
-    ChatChoice, ChatChoiceStream, ChatCompletionResponseMessage,
-    ChatCompletionStreamResponseDelta, CompletionUsage, CreateChatCompletionRequest,
-    CreateChatCompletionResponse, CreateChatCompletionStreamResponse, FinishReason, Role,
-    StopConfiguration,
+    ChatChoice, ChatChoiceStream, ChatCompletionMessageToolCall,
+    ChatCompletionMessageToolCallChunk, ChatCompletionMessageToolCalls,
+    ChatCompletionResponseMessage, ChatCompletionStreamResponseDelta, CompletionUsage,
+    CreateChatCompletionRequest, CreateChatCompletionResponse,
+    CreateChatCompletionStreamResponse, FinishReason, FunctionCall, FunctionCallStream,
+    FunctionType, Role, StopConfiguration,
 };
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -356,38 +358,12 @@ pub(crate) fn build_response(
     tool_call_format: ToolCallFormat,
     seeded: bool,
 ) -> CreateChatCompletionResponse {
-    let parsed = parse_tool_calls(text, tool_call_format, seeded);
-    CreateChatCompletionResponse {
-        id,
-        object: "chat.completion".to_string(),
-        created: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as u32,
-        model: model.to_string(),
-        choices: vec![ChatChoice {
-            index: 0,
-            message: ChatCompletionResponseMessage {
-                role: Role::Assistant,
-                content: parsed.content,
-                refusal: None,
-                tool_calls: parsed.tool_calls,
-                annotations: None,
-                function_call: None,
-                audio: None,
-            },
-            finish_reason: Some(parsed.finish_reason),
-            logprobs: None,
-        }],
-        usage: Some(CompletionUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-            ..Default::default()
-        }),
-        service_tier: None,
-        system_fingerprint: None,
-    }
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32;
+    let chunks = build_stream_chunks(&id, model, created, text, tool_call_format, seeded);
+    accumulate_chunks(&id, model, created, prompt_tokens, completion_tokens, &chunks)
 }
 
 struct CompletionResult {
@@ -464,32 +440,45 @@ async fn complete(
     })
 }
 
-#[allow(deprecated)]
 fn format_non_stream(cr: CompletionResult) -> Response {
     let text: String = cr.token_texts.concat();
     let completion_tokens = cr.token_texts.len() as u32;
-    let response = build_response(
-        cr.id,
-        &cr.model,
-        &text,
-        cr.prompt_tokens,
-        completion_tokens,
-        cr.tool_call_format,
-        false,
-    );
+    let response = build_response(cr.id, &cr.model, &text, cr.prompt_tokens, completion_tokens, cr.tool_call_format, false);
     Json(response).into_response()
 }
 
-#[allow(deprecated)]
 fn format_stream(cr: CompletionResult) -> Response {
-    let mut chunks: Vec<CreateChatCompletionStreamResponse> =
-        Vec::with_capacity(cr.token_texts.len() + 2);
+    let text: String = cr.token_texts.concat();
+    let chunks = build_stream_chunks(&cr.id, &cr.model, cr.created, &text, cr.tool_call_format, false);
+
+    let stream = tokio_stream::iter(chunks)
+        .map(|chunk| {
+            let data = serde_json::to_string(&chunk).unwrap();
+            Event::default().data(data)
+        })
+        .chain(tokio_stream::once(Event::default().data("[DONE]")))
+        .map(Ok::<_, std::convert::Infallible>);
+
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+}
+
+#[allow(deprecated)]
+fn build_stream_chunks(
+    id: &str,
+    model: &str,
+    created: u32,
+    text: &str,
+    tool_call_format: ToolCallFormat,
+    seeded: bool,
+) -> Vec<CreateChatCompletionStreamResponse> {
+    let parsed = parse_tool_calls(text, tool_call_format, seeded);
+    let mut chunks: Vec<CreateChatCompletionStreamResponse> = Vec::new();
 
     chunks.push(CreateChatCompletionStreamResponse {
-        id: cr.id.clone(),
+        id: id.to_string(),
         object: "chat.completion.chunk".to_string(),
-        created: cr.created,
-        model: cr.model.clone(),
+        created,
+        model: model.to_string(),
         choices: vec![ChatChoiceStream {
             index: 0,
             delta: ChatCompletionStreamResponseDelta {
@@ -507,17 +496,17 @@ fn format_stream(cr: CompletionResult) -> Response {
         system_fingerprint: None,
     });
 
-    for text in &cr.token_texts {
+    if let Some(ref content) = parsed.content {
         chunks.push(CreateChatCompletionStreamResponse {
-            id: cr.id.clone(),
+            id: id.to_string(),
             object: "chat.completion.chunk".to_string(),
-            created: cr.created,
-            model: cr.model.clone(),
+            created,
+            model: model.to_string(),
             choices: vec![ChatChoiceStream {
                 index: 0,
                 delta: ChatCompletionStreamResponseDelta {
                     role: None,
-                    content: Some(text.clone()),
+                    content: Some(content.clone()),
                     tool_calls: None,
                     refusal: None,
                     function_call: None,
@@ -531,11 +520,51 @@ fn format_stream(cr: CompletionResult) -> Response {
         });
     }
 
+    if let Some(ref tool_calls) = parsed.tool_calls {
+        for (i, tc) in tool_calls.iter().enumerate() {
+            let (tc_id, name, arguments) = match tc {
+                async_openai::types::chat::ChatCompletionMessageToolCalls::Function(f) => {
+                    (f.id.clone(), f.function.name.clone(), f.function.arguments.clone())
+                }
+                _ => continue,
+            };
+            chunks.push(CreateChatCompletionStreamResponse {
+                id: id.to_string(),
+                object: "chat.completion.chunk".to_string(),
+                created,
+                model: model.to_string(),
+                choices: vec![ChatChoiceStream {
+                    index: 0,
+                    delta: ChatCompletionStreamResponseDelta {
+                        role: None,
+                        content: None,
+                        tool_calls: Some(vec![ChatCompletionMessageToolCallChunk {
+                            index: i as u32,
+                            id: Some(tc_id),
+                            r#type: Some(FunctionType::Function),
+                            function: Some(FunctionCallStream {
+                                name: Some(name),
+                                arguments: Some(arguments),
+                            }),
+                        }]),
+                        refusal: None,
+                        function_call: None,
+                    },
+                    finish_reason: None,
+                    logprobs: None,
+                }],
+                usage: None,
+                service_tier: None,
+                system_fingerprint: None,
+            });
+        }
+    }
+
     chunks.push(CreateChatCompletionStreamResponse {
-        id: cr.id.clone(),
+        id: id.to_string(),
         object: "chat.completion.chunk".to_string(),
-        created: cr.created,
-        model: cr.model.clone(),
+        created,
+        model: model.to_string(),
         choices: vec![ChatChoiceStream {
             index: 0,
             delta: ChatCompletionStreamResponseDelta {
@@ -545,7 +574,7 @@ fn format_stream(cr: CompletionResult) -> Response {
                 refusal: None,
                 function_call: None,
             },
-            finish_reason: Some(FinishReason::Stop),
+            finish_reason: Some(parsed.finish_reason),
             logprobs: None,
         }],
         usage: None,
@@ -553,13 +582,72 @@ fn format_stream(cr: CompletionResult) -> Response {
         system_fingerprint: None,
     });
 
-    let stream = tokio_stream::iter(chunks)
-        .map(|chunk| {
-            let data = serde_json::to_string(&chunk).unwrap();
-            Event::default().data(data)
-        })
-        .chain(tokio_stream::once(Event::default().data("[DONE]")))
-        .map(Ok::<_, std::convert::Infallible>);
+    chunks
+}
 
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+#[allow(deprecated)]
+fn accumulate_chunks(
+    id: &str,
+    model: &str,
+    created: u32,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    chunks: &[CreateChatCompletionStreamResponse],
+) -> CreateChatCompletionResponse {
+    let mut content: Option<String> = None;
+    let mut tool_calls: Vec<ChatCompletionMessageToolCalls> = Vec::new();
+    let mut finish_reason = FinishReason::Stop;
+
+    for chunk in chunks {
+        for choice in &chunk.choices {
+            if let Some(ref c) = choice.delta.content {
+                content.get_or_insert_with(String::new).push_str(c);
+            }
+            if let Some(ref tcs) = choice.delta.tool_calls {
+                for tc in tcs {
+                    let name = tc.function.as_ref().and_then(|f| f.name.clone()).unwrap_or_default();
+                    let arguments = tc.function.as_ref().and_then(|f| f.arguments.clone()).unwrap_or_default();
+                    let tc_id = tc.id.clone().unwrap_or_default();
+                    tool_calls.push(ChatCompletionMessageToolCalls::Function(
+                        ChatCompletionMessageToolCall {
+                            id: tc_id,
+                            function: FunctionCall { name, arguments },
+                        },
+                    ));
+                }
+            }
+            if let Some(fr) = choice.finish_reason {
+                finish_reason = fr;
+            }
+        }
+    }
+
+    CreateChatCompletionResponse {
+        id: id.to_string(),
+        object: "chat.completion".to_string(),
+        created,
+        model: model.to_string(),
+        choices: vec![ChatChoice {
+            index: 0,
+            message: ChatCompletionResponseMessage {
+                role: Role::Assistant,
+                content,
+                refusal: None,
+                tool_calls: if tool_calls.is_empty() { None } else { Some(tool_calls) },
+                annotations: None,
+                function_call: None,
+                audio: None,
+            },
+            finish_reason: Some(finish_reason),
+            logprobs: None,
+        }],
+        usage: Some(CompletionUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+            ..Default::default()
+        }),
+        service_tier: None,
+        system_fingerprint: None,
+    }
 }

@@ -43,6 +43,16 @@ jobs:
       - run: pip install -e "python/[test]"
       - run: pytest python/turnstile/tests/ -v
 
+  tokenization:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - run: cd tests/tokenization && uv run --group test pytest
+
   mypy:
     runs-on: ubuntu-latest
     steps:

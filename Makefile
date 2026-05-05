@@ -1,4 +1,4 @@
-.PHONY: e2e e2e-up e2e-down
+.PHONY: e2e e2e-up e2e-down test-tokenization
 
 e2e:
 	./tests/e2e/run.sh
@@ -8,3 +8,6 @@ e2e-up:
 
 e2e-down:
 	./tests/e2e/run.sh --down
+
+test-tokenization:
+	cd tests/tokenization && uv run --group test pytest

@@ -1,0 +1,49 @@
+<|im_start|>system
+You are a helpful assistant that can interact with a computer shell to solve programming tasks.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Execute a bash command in the container.", "name": "bash", "parameters": {"type": "object", "properties": {"command": {"type": "string", "description": "The bash command"}}, "required": ["command"]}, "strict": false}}
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call><|im_end|>
+<|im_start|>user
+A data processing library written in C++ has been wrapped for Python use, but the module is completely non-functional.
+
+**Your Situation:**
+You've inherited a small Python project that wraps C++ string processing functions. The project directory `/home/user/stringtools` contains all necessary files.
+
+**What Must Work:**
+After you fix the issues, this test must pass:
+
+```python
+import stringtools
+result = stringtools.reverse_string("hello")
+assert result == "olleh", f"Expected 'olleh', got '{result}'"
+print("Test passed!")
+```
+
+**Your Task:**
+Diagnose and fix whatever is preventing the module from working correctly.
+
+**Deliverable:**
+Create a file at `/tmp/solution.txt` with exactly two lines:
+
+```
+status=fixed
+test_result=pass
+```<|im_end|>
+<|im_start|>assistant
+<think>
+The C++ code works standalone so the problem is in Python packaging. The setup.py probably needs an Extension definition to compile the C++ into a shared library. Let me check and fix it.
+</think>
+<tool_call>
+{"name": "bash", "arguments": {"command": "cd /home/user/stringtools && python setup.py build && python setup.py install"}}
+</tool_call><|im_end|>

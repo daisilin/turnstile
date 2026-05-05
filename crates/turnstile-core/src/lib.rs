@@ -972,6 +972,7 @@ mod tests {
                     fixture.input_tokens.len() as u32,
                     fixture.output_tokens.len() as u32,
                     cfg.tool_format,
+                    true,
                 );
 
                 let response_path = model_dir.join("response.json");
@@ -1041,6 +1042,7 @@ mod tests {
                     fixture.input_tokens.len() as u32,
                     fixture.output_tokens.len() as u32,
                     cfg.tool_format,
+                    true,
                 );
 
                 let expected: serde_json::Value =

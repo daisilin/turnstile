@@ -354,8 +354,9 @@ pub(crate) fn build_response(
     prompt_tokens: u32,
     completion_tokens: u32,
     tool_call_format: ToolCallFormat,
+    seeded: bool,
 ) -> CreateChatCompletionResponse {
-    let parsed = parse_tool_calls(text, tool_call_format);
+    let parsed = parse_tool_calls(text, tool_call_format, seeded);
     CreateChatCompletionResponse {
         id,
         object: "chat.completion".to_string(),
@@ -474,6 +475,7 @@ fn format_non_stream(cr: CompletionResult) -> Response {
         cr.prompt_tokens,
         completion_tokens,
         cr.tool_call_format,
+        false,
     );
     Json(response).into_response()
 }

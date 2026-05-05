@@ -13,17 +13,28 @@ pub(crate) struct ParsedOutput {
     pub(crate) finish_reason: FinishReason,
 }
 
-pub(crate) fn parse_tool_calls(text: &str, format: ToolCallFormat) -> ParsedOutput {
-    match format {
-        ToolCallFormat::QwenToolCall => parse_qwen_tool_calls(text),
+fn tool_call_id(counter: &mut Option<u32>) -> String {
+    match counter {
+        Some(i) => {
+            let id = format!("call_{i:032x}");
+            *i += 1;
+            id
+        }
+        None => format!("call_{}", uuid::Uuid::new_v4().simple()),
     }
 }
 
-fn parse_qwen_tool_calls(text: &str) -> ParsedOutput {
+pub(crate) fn parse_tool_calls(text: &str, format: ToolCallFormat, seeded: bool) -> ParsedOutput {
+    match format {
+        ToolCallFormat::QwenToolCall => parse_qwen_tool_calls(text, seeded),
+    }
+}
+
+fn parse_qwen_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
+    let mut counter = if seeded { Some(0u32) } else { None };
     let mut tool_calls: Vec<ChatCompletionMessageToolCalls> = Vec::new();
     let mut remaining = String::new();
     let mut search_from = 0;
-    let mut call_index = 0u32;
 
     while let Some(start) = text[search_from..].find("<tool_call>") {
         let abs_start = search_from + start;
@@ -44,8 +55,7 @@ fn parse_qwen_tool_calls(text: &str) -> ParsedOutput {
                     .get("arguments")
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "{}".to_string());
-                let id = format!("call_{call_index}");
-                call_index += 1;
+                let id = tool_call_id(&mut counter);
                 tool_calls.push(ChatCompletionMessageToolCalls::Function(
                     ChatCompletionMessageToolCall {
                         id,
@@ -92,14 +102,14 @@ mod tests {
     #[test]
     fn single_tool_call() {
         let text = "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>";
-        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall);
+        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
         assert_eq!(parsed.content, None);
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();
         assert_eq!(tool_calls.len(), 1);
         match &tool_calls[0] {
             ChatCompletionMessageToolCalls::Function(tc) => {
-                assert_eq!(tc.id, "call_0");
+                assert_eq!(tc.id, "call_00000000000000000000000000000000");
                 assert_eq!(tc.function.name, "add");
                 assert_eq!(tc.function.arguments, "{\"a\":1,\"b\":2}");
             }
@@ -110,21 +120,21 @@ mod tests {
     #[test]
     fn multiple_tool_calls() {
         let text = "<tool_call>\n{\"name\": \"foo\", \"arguments\": {}}\n</tool_call>\n<tool_call>\n{\"name\": \"bar\", \"arguments\": {\"x\": 1}}\n</tool_call>";
-        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall);
+        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
         assert_eq!(parsed.content, None);
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();
         assert_eq!(tool_calls.len(), 2);
         match &tool_calls[0] {
             ChatCompletionMessageToolCalls::Function(tc) => {
-                assert_eq!(tc.id, "call_0");
+                assert_eq!(tc.id, "call_00000000000000000000000000000000");
                 assert_eq!(tc.function.name, "foo");
             }
             _ => panic!("expected Function variant"),
         }
         match &tool_calls[1] {
             ChatCompletionMessageToolCalls::Function(tc) => {
-                assert_eq!(tc.id, "call_1");
+                assert_eq!(tc.id, "call_00000000000000000000000000000001");
                 assert_eq!(tc.function.name, "bar");
             }
             _ => panic!("expected Function variant"),
@@ -134,7 +144,7 @@ mod tests {
     #[test]
     fn no_tool_calls() {
         let text = "Hello, how can I help you?";
-        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall);
+        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, false);
         assert_eq!(parsed.content, Some(text.to_string()));
         assert_eq!(parsed.tool_calls, None);
         assert_eq!(parsed.finish_reason, FinishReason::Stop);
@@ -143,7 +153,7 @@ mod tests {
     #[test]
     fn tool_call_with_surrounding_text() {
         let text = "Let me call a tool.\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"q\": \"test\"}}\n</tool_call>\nDone.";
-        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall);
+        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, false);
         assert_eq!(parsed.content, Some("Let me call a tool.\n\nDone.".to_string()));
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();

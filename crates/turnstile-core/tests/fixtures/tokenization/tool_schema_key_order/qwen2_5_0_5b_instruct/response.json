@@ -7,7 +7,7 @@
         "tool_calls": [
           {
             "type": "function",
-            "id": "call_0",
+            "id": "call_00000000000000000000000000000000",
             "function": {
               "name": "add",
               "arguments": "{\"a\":1,\"b\":2}"
@@ -19,7 +19,7 @@
       "finish_reason": "tool_calls"
     }
   ],
-  "created": 1778004983,
+  "created": 1778017876,
   "model": "Qwen/Qwen2.5-0.5B-Instruct",
   "object": "chat.completion",
   "usage": {

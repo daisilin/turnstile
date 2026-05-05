@@ -4,6 +4,7 @@ mod error;
 mod output;
 mod server;
 mod sglang;
+mod template;
 mod tool_calls;
 pub mod training;
 
@@ -98,46 +99,6 @@ fn load_chat_template(model: &str) -> String {
         .to_string()
 }
 
-// Python Jinja2's tojson uses `json.dumps(sort_keys=True)` which defaults to
-// separators (", ", ": "). minijinja's built-in tojson uses serde_json's compact
-// format with no spaces. This custom filter matches Python's behavior so that
-// HuggingFace chat templates render identically.
-fn python_tojson(value: minijinja::Value, kwargs: minijinja::value::Kwargs) -> Result<minijinja::Value, minijinja::Error> {
-    kwargs.assert_all_used()?;
-
-    struct PythonJsonCompact;
-    impl serde_json::ser::Formatter for PythonJsonCompact {
-        fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
-            w.write_all(b": ")
-        }
-        fn begin_array_value<W: ?Sized + std::io::Write>(
-            &mut self,
-            w: &mut W,
-            first: bool,
-        ) -> std::io::Result<()> {
-            if first { Ok(()) } else { w.write_all(b", ") }
-        }
-        fn begin_object_key<W: ?Sized + std::io::Write>(
-            &mut self,
-            w: &mut W,
-            first: bool,
-        ) -> std::io::Result<()> {
-            if first { Ok(()) } else { w.write_all(b", ") }
-        }
-    }
-
-    let mut buf = Vec::new();
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonJsonCompact);
-    serde::Serialize::serialize(&value, &mut ser).map_err(|e| {
-        minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "cannot serialize to JSON")
-            .with_source(e)
-    })?;
-    let s = String::from_utf8(buf).map_err(|e| {
-        minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "invalid UTF-8")
-            .with_source(e)
-    })?;
-    Ok(minijinja::Value::from_safe_string(s))
-}
 
 fn load_model(model: &str, backend_url: String) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
@@ -152,20 +113,7 @@ fn load_model(model: &str, backend_url: String) -> AppState {
     };
 
     let template_str = load_chat_template(model);
-
-    let mut env = minijinja::Environment::new();
-    env.add_filter("tojson", python_tojson);
-    env.add_function(
-        "raise_exception",
-        |msg: String| -> Result<String, minijinja::Error> {
-            Err(minijinja::Error::new(
-                minijinja::ErrorKind::InvalidOperation,
-                msg,
-            ))
-        },
-    );
-    env.add_template_owned("chat".to_string(), template_str)
-        .expect("failed to compile chat template");
+    let env = template::build_environment(template_str);
 
     let audit_config = if audit_enabled() {
         let cfg = audit::AuditConfig {
@@ -596,6 +544,7 @@ mod tests {
 
     const MODEL_CONFIGS: &[ModelConfig] = &[
         ModelConfig { alias: "qwen2_5_0_5b_instruct", hf_id: "Qwen/Qwen2.5-0.5B-Instruct", tool_format: ToolCallFormat::QwenToolCall },
+        ModelConfig { alias: "qwen3_0_6b", hf_id: "Qwen/Qwen3-0.6B", tool_format: ToolCallFormat::QwenToolCall },
     ];
 
     fn fixtures_dir() -> std::path::PathBuf {
@@ -714,9 +663,10 @@ mod tests {
             }
             let case = path.file_name().unwrap().to_string_lossy().into_owned();
             let followups_path = path.join("followups.json");
-            if !followups_path.exists() {
-                continue;
-            }
+            assert!(
+                followups_path.exists(),
+                "[{case}] missing followups.json — every fixture must have a followup"
+            );
 
             let request_value: serde_json::Value = serde_json::from_str(
                 &std::fs::read_to_string(path.join("request.json"))
@@ -863,6 +813,18 @@ mod tests {
                     continue;
                 }
                 let case = path.file_name().unwrap().to_string_lossy().into_owned();
+
+                let model_dir = path.join(cfg.alias);
+                let json_path = model_dir.join("tokens.json");
+                if json_path.exists() {
+                    eprintln!("[{case}/{}] skipping (already exists)", cfg.alias);
+                    continue;
+                }
+                if !model_dir.exists() && find_model_dirs(&path).iter().any(|(c, _)| c.alias != cfg.alias) {
+                    eprintln!("[{case}/{}] skipping (other models present, this one excluded)", cfg.alias);
+                    continue;
+                }
+
                 let request_str = std::fs::read_to_string(path.join("request.json"))
                     .unwrap_or_else(|e| panic!("[{case}] request.json: {e}"));
                 let req: CreateChatCompletionRequest =
@@ -885,7 +847,7 @@ mod tests {
                 let gen_req = GenerateRequest {
                     input_ids: input_tokens.clone(),
                     sampling_params: SamplingParams {
-                        max_new_tokens: 32,
+                        max_new_tokens: 256,
                         temperature: Some(0.0),
                         top_p: None,
                         stop: None,
@@ -908,10 +870,8 @@ mod tests {
                     output_tokens: gen_data.output_ids,
                 };
 
-                let model_dir = path.join(cfg.alias);
                 std::fs::create_dir_all(&model_dir).unwrap();
 
-                let json_path = model_dir.join("tokens.json");
                 std::fs::write(
                     &json_path,
                     serde_json::to_string(&fixture).unwrap() + "\n",
@@ -951,6 +911,12 @@ mod tests {
                 serde_json::from_str(&request_str).unwrap();
 
             for (cfg, model_dir) in find_model_dirs(&path) {
+                let response_path = model_dir.join("response.json");
+                if response_path.exists() {
+                    eprintln!("[{case}/{}] skipping response (already exists)", cfg.alias);
+                    continue;
+                }
+
                 let state = load_model(cfg.hf_id, "http://localhost:30000".into());
 
                 let tokens_path = model_dir.join("tokens.json");
@@ -975,7 +941,6 @@ mod tests {
                     true,
                 );
 
-                let response_path = model_dir.join("response.json");
                 std::fs::write(
                     &response_path,
                     serde_json::to_string_pretty(&response).unwrap() + "\n",

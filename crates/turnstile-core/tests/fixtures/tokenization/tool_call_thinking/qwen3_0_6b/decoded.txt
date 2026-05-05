@@ -1,0 +1,53 @@
+<|im_start|>system
+You are a helpful assistant that can interact with a computer shell to solve programming tasks.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Execute a bash command in the container.", "name": "bash", "parameters": {"type": "object", "properties": {"command": {"type": "string", "description": "The bash command"}}, "required": ["command"]}, "strict": false}}
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call><|im_end|>
+<|im_start|>user
+A data processing library written in C++ has been wrapped for Python use, but the module is completely non-functional.
+
+**Your Situation:**
+You've inherited a small Python project that wraps C++ string processing functions. The project directory `/home/user/stringtools` contains all necessary files.
+
+**What Must Work:**
+After you fix the issues, this test must pass:
+
+```python
+import stringtools
+result = stringtools.reverse_string("hello")
+assert result == "olleh", f"Expected 'olleh', got '{result}'"
+print("Test passed!")
+```
+
+**Your Task:**
+Diagnose and fix whatever is preventing the module from working correctly.
+
+**Deliverable:**
+Create a file at `/tmp/solution.txt` with exactly two lines:
+
+```
+status=fixed
+test_result=pass
+```<|im_end|>
+<|im_start|>assistant
+<think>
+Okay, let's see. The user has a Python script that uses a C++ string processing library, but the module is non-functional. The test they provided is supposed to run and pass. The task is to diagnose and fix the issues.
+
+First, I need to figure out what's wrong. The test is trying to reverse the string "hello" and check if it's "olleh". The current code uses the reverse_string function from the stringtools module. But maybe the function isn't implemented correctly.
+
+Wait, the user mentioned that the module is completely non-functional. So the function might not exist or be missing. But the problem is that the test is expecting it to work. So perhaps the function isn't properly implemented, or there's a typo in the function name.
+
+Looking at the test code: import stringtools, result = stringtools.reverse_string("hello"), assert ... So the function is named reverse_string. Maybe the function is named differently in the module. For example, maybe it's called reverse_string, but the user's code uses reverse_string. That's a possible issue.
+
+Alternatively, maybe the function is supposed to be called something else, like reverse, but the user's code uses reverse_string. That could be a problem. Or

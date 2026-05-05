@@ -1,0 +1,31 @@
+{
+  "id": "turnstile-fixture-tool_schema_key_order",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "content": "<think>\nOkay, the user wants to add 1 and 2. Let me check the available tools. There's a function called add that takes two numbers, a and b. The parameters are required, so I need to make sure to include both. The numbers are 1 and 2, so I'll call the add function with those values. No other functions are needed here. Just a simple addition.\n</think>",
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_00000000000000000000000000000000",
+            "function": {
+              "name": "add",
+              "arguments": "{\"a\":1,\"b\":2}"
+            }
+          }
+        ],
+        "role": "assistant"
+      },
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "created": 1778017005,
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "object": "chat.completion",
+  "usage": {
+    "prompt_tokens": 166,
+    "completion_tokens": 111,
+    "total_tokens": 277
+  }
+}

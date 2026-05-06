@@ -26,26 +26,31 @@ def get_processor(hf_id: str) -> AutoProcessor:
     return _processor_cache[hf_id]
 
 
+def alias_for_model(model: str) -> str:
+    for alias, hf_id in MODEL_CONFIGS.items():
+        if hf_id == model:
+            return alias
+    raise AssertionError(f"unknown fixture model: {model}")
+
+
 def discover_fixture_cases() -> list[tuple[str, str]]:
-    """Walk fixture directories and return (case_name, alias) pairs."""
+    """Walk fixture directories and return (case_name, request file stem) pairs."""
     cases = []
     for case_dir in sorted(FIXTURES_DIR.iterdir()):
         if not case_dir.is_dir():
             continue
-        for model_dir in sorted(case_dir.iterdir()):
-            if not model_dir.is_dir():
+        for request_path in sorted(case_dir.glob("request_*.json")):
+            if not request_path.is_file():
                 continue
-            alias = model_dir.name
-            if alias in MODEL_CONFIGS and (model_dir / "tokens.json").exists():
-                cases.append((case_dir.name, alias))
+            cases.append((case_dir.name, request_path.stem))
     return cases
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    if "case_name" in metafunc.fixturenames and "alias" in metafunc.fixturenames:
+    if "case_name" in metafunc.fixturenames and "request_name" in metafunc.fixturenames:
         cases = discover_fixture_cases()
         metafunc.parametrize(
-            "case_name,alias",
+            "case_name,request_name",
             cases,
-            ids=[f"{case}-{alias}" for case, alias in cases],
+            ids=[f"{case}-{request_name}" for case, request_name in cases],
         )

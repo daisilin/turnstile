@@ -1,0 +1,88 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    9707,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "output_tokens": [
+    9707,
+    0,
+    2585,
+    646,
+    358,
+    7789,
+    498,
+    3351,
+    30,
+    151645
+  ],
+  "output_logprobs": [
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1
+  ],
+  "response": {
+    "id": "turnstile-fixture-simple_user_message-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "Hello! How can I assist you today?",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 30,
+      "completion_tokens": 10,
+      "total_tokens": 40
+    }
+  }
+}

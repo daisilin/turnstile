@@ -1,7 +1,0 @@
-{
-  "model": "Qwen/Qwen2.5-0.5B-Instruct",
-  "messages": [
-    {"role": "system", "content": "You are a helpful assistant."},
-    {"role": "user", "content": "What is 2+2?"}
-  ]
-}

@@ -1,0 +1,164 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_openai::types::chat::{CreateChatCompletionRequest, StopConfiguration};
+use serde::{Deserialize, Serialize};
+
+use crate::backend::{self, Backend};
+use crate::error::AppError;
+use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
+use crate::{RequestRecord, chat, load_model, training};
+
+pub const FIXTURE_CREATED: u32 = 1_700_000_000;
+
+#[derive(Clone, Copy)]
+pub struct FixtureModelConfig {
+    pub alias: &'static str,
+    pub hf_id: &'static str,
+}
+
+pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
+    FixtureModelConfig {
+        alias: "qwen2_5_0_5b_instruct",
+        hf_id: "Qwen/Qwen2.5-0.5B-Instruct",
+    },
+    FixtureModelConfig {
+        alias: "qwen3_0_6b",
+        hf_id: "Qwen/Qwen3-0.6B",
+    },
+];
+
+#[derive(Deserialize, Serialize)]
+pub struct RequestFixture {
+    pub request: serde_json::Value,
+    pub input_tokens: Vec<u32>,
+    pub output_tokens: Vec<u32>,
+    pub output_logprobs: Vec<f64>,
+    pub response: serde_json::Value,
+}
+
+struct NoopBackend;
+
+impl Backend for NoopBackend {
+    fn generate<'a>(
+        &'a self,
+        _req: &'a GenerateRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(AppError::Internal(
+                "fixture support backend should not be called".into(),
+            ))
+        })
+    }
+}
+
+fn noop_backend() -> Arc<dyn backend::Backend> {
+    Arc::new(NoopBackend)
+}
+
+pub fn fixtures_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
+}
+
+pub fn response_id(case: &str, number: usize) -> String {
+    format!("turnstile-fixture-{case}-{number}")
+}
+
+pub fn model_config_for_model(model: &str) -> Option<FixtureModelConfig> {
+    MODEL_CONFIGS.iter().copied().find(|cfg| cfg.hf_id == model)
+}
+
+pub fn render_prompt_and_tokens(
+    req: &CreateChatCompletionRequest,
+) -> Result<(String, Vec<u32>), AppError> {
+    let state = load_model(&req.model, noop_backend());
+    let (messages, tools) = chat::serialize_request_for_template(req, state.tool_call_format)?;
+    chat::render_and_tokenize(&state, &messages, tools.as_ref())
+}
+
+pub fn decode_tokens(
+    model: &str,
+    tokens: &[u32],
+    skip_special_tokens: bool,
+) -> Result<String, String> {
+    let state = load_model(model, noop_backend());
+    state
+        .tokenizer
+        .decode(tokens, skip_special_tokens)
+        .map_err(|e| format!("decode error: {e}"))
+}
+
+#[allow(deprecated)]
+pub fn generate_request_for_chat(
+    req: &CreateChatCompletionRequest,
+    input_tokens: Vec<u32>,
+) -> GenerateRequest {
+    let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
+    let stop = req.stop.clone().map(|s| match s {
+        StopConfiguration::String(s) => vec![s],
+        StopConfiguration::StringArray(v) => v,
+    });
+
+    GenerateRequest {
+        input_ids: input_tokens,
+        sampling_params: SamplingParams {
+            max_new_tokens,
+            temperature: req.temperature.map(|v| v as f64),
+            top_p: req.top_p.map(|v| v as f64),
+            stop,
+            frequency_penalty: req.frequency_penalty.map(|v| v as f64),
+            presence_penalty: req.presence_penalty.map(|v| v as f64),
+        },
+        return_logprob: true,
+    }
+}
+
+pub fn expected_response(
+    case: &str,
+    number: usize,
+    req: &CreateChatCompletionRequest,
+    input_tokens: &[u32],
+    output_tokens: &[u32],
+) -> Result<serde_json::Value, String> {
+    let state = load_model(&req.model, noop_backend());
+    let text = state
+        .tokenizer
+        .decode(output_tokens, true)
+        .map_err(|e| format!("decode error: {e}"))?;
+    serde_json::to_value(chat::build_response_at(
+        response_id(case, number),
+        &req.model,
+        FIXTURE_CREATED,
+        &text,
+        input_tokens.len() as u32,
+        output_tokens.len() as u32,
+        state.tool_call_format,
+        true,
+    ))
+    .map_err(|e| format!("response serialization error: {e}"))
+}
+
+pub fn training_json(case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {
+    let records: Vec<RequestRecord> = fixtures
+        .iter()
+        .map(|fixture| {
+            let request_model = fixture
+                .request
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            RequestRecord {
+                group_id: case.to_string(),
+                model: request_model,
+                input_tokens: fixture.input_tokens.clone(),
+                output_tokens: fixture.output_tokens.clone(),
+                logprobs: fixture.output_logprobs.clone(),
+                timestamp: 0,
+            }
+        })
+        .collect();
+    let sequences = training::sequences_for_group(&records, case);
+    serde_json::to_value(training::TrainingSequencesResponse { sequences }).unwrap()
+}

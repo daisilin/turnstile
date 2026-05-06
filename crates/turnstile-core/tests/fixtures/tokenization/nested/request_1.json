@@ -1,0 +1,90 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant that can interact with a computer shell to solve programming tasks."
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "test 123"
+          }
+        ]
+      }
+    ]
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    264,
+    10950,
+    17847,
+    429,
+    646,
+    16282,
+    448,
+    264,
+    6366,
+    12528,
+    311,
+    11625,
+    15473,
+    9079,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    1944,
+    220,
+    16,
+    17,
+    18,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "output_tokens": [
+    16,
+    17,
+    18,
+    151645
+  ],
+  "output_logprobs": [
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1
+  ],
+  "response": {
+    "id": "turnstile-fixture-nested-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "123",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 35,
+      "completion_tokens": 4,
+      "total_tokens": 39
+    }
+  }
+}

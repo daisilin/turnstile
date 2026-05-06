@@ -1,6 +1,8 @@
 pub mod backend;
 mod chat;
 pub mod error;
+#[doc(hidden)]
+pub mod fixture_support;
 mod output;
 mod server;
 pub mod sglang;
@@ -8,6 +10,7 @@ mod template;
 mod tool_calls;
 pub mod training;
 
+use std::collections::VecDeque;
 use std::env;
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +64,12 @@ pub struct RequestRecord {
     pub timestamp: u64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ResponseMetadata {
+    pub(crate) id: String,
+    pub(crate) created: u32,
+}
+
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) tokenizer: Arc<tokenizers::Tokenizer>,
@@ -69,6 +78,7 @@ pub(crate) struct AppState {
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
+    pub(crate) response_metadata: Option<Arc<Mutex<VecDeque<ResponseMetadata>>>>,
 }
 
 fn is_local_path(model: &str) -> bool {
@@ -138,6 +148,7 @@ fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
         backend,
         tool_call_format,
         request_log_path: req_log_path,
+        response_metadata: None,
     }
 }
 
@@ -540,6 +551,7 @@ mod tests {
     // Add new entries when extending fixtures to cover additional models.
     use crate::output::ToolCallFormat;
 
+    #[allow(dead_code)]
     struct ModelConfig {
         alias: &'static str,
         hf_id: &'static str,
@@ -563,515 +575,396 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
     }
 
-    #[test]
-    fn tokenization_fixtures() {
-        use std::collections::HashMap;
+    const FIXTURE_CREATED: u32 = 1_700_000_000;
+
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct RequestFixture {
+        request: serde_json::Value,
+        input_tokens: Vec<u32>,
+        output_tokens: Vec<u32>,
+        output_logprobs: Vec<f64>,
+        response: serde_json::Value,
+    }
+
+    struct LoadedRequestFixture {
+        number: usize,
+        name: String,
+        fixture: RequestFixture,
+        request: CreateChatCompletionRequest,
+    }
+
+    struct ExpectedBackendCall {
+        label: String,
+        input_tokens: Vec<u32>,
+        output_tokens: Vec<u32>,
+        output_logprobs: Vec<f64>,
+    }
+
+    struct FixtureBackend {
+        calls: Mutex<VecDeque<ExpectedBackendCall>>,
+        failures: Mutex<Vec<String>>,
+    }
+
+    impl FixtureBackend {
+        fn new(calls: VecDeque<ExpectedBackendCall>) -> Self {
+            Self {
+                calls: Mutex::new(calls),
+                failures: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn take_failures(&self) -> Vec<String> {
+            std::mem::take(&mut *self.failures.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+
+        fn remaining_calls(&self) -> usize {
+            self.calls.lock().unwrap_or_else(|e| e.into_inner()).len()
+        }
+    }
+
+    impl backend::Backend for FixtureBackend {
+        fn generate<'a>(
+            &'a self,
+            req: &'a GenerateRequest,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                let Some(call) = self
+                    .calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front()
+                else {
+                    let msg = "fixture backend received an unexpected /generate call".to_string();
+                    self.failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(msg.clone());
+                    return Err(AppError::Internal(msg));
+                };
+
+                if req.input_ids != call.input_tokens {
+                    let div = call
+                        .input_tokens
+                        .iter()
+                        .zip(req.input_ids.iter())
+                        .position(|(a, b)| a != b)
+                        .unwrap_or_else(|| call.input_tokens.len().min(req.input_ids.len()));
+                    let start = div.saturating_sub(10);
+                    let exp_end = (div + 10).min(call.input_tokens.len());
+                    let act_end = (div + 10).min(req.input_ids.len());
+                    let msg = format!(
+                        "\n  fixture: {}\n    expected backend input: {} tokens\n    actual backend input:   {} tokens\n    first divergence at index {div}\n    expected[{start}..{exp_end}]: {:?}\n    actual[{start}..{act_end}]:   {:?}",
+                        call.label,
+                        call.input_tokens.len(),
+                        req.input_ids.len(),
+                        &call.input_tokens[start..exp_end],
+                        &req.input_ids[start..act_end],
+                    );
+                    self.failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(msg);
+                    return Err(AppError::Internal("fixture backend input mismatch".into()));
+                }
+
+                if call.output_tokens.len() != call.output_logprobs.len() {
+                    let msg = format!(
+                        "\n  fixture: {}\n    output_tokens has {} items but output_logprobs has {}",
+                        call.label,
+                        call.output_tokens.len(),
+                        call.output_logprobs.len(),
+                    );
+                    self.failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(msg.clone());
+                    return Err(AppError::Internal(msg));
+                }
+
+                let output_token_logprobs = call
+                    .output_tokens
+                    .iter()
+                    .zip(call.output_logprobs.iter())
+                    .map(|(&token_id, &logprob)| (logprob, token_id, None))
+                    .collect();
+
+                Ok(GenerateResponse {
+                    output_ids: call.output_tokens,
+                    meta_info: MetaInfo {
+                        output_token_logprobs,
+                    },
+                })
+            })
+        }
+    }
+
+    fn model_config_for_model(model: &str) -> &'static ModelConfig {
+        MODEL_CONFIGS
+            .iter()
+            .find(|cfg| cfg.hf_id == model)
+            .unwrap_or_else(|| panic!("no fixture model config for {model}"))
+    }
+
+    fn request_fixture_number(path: &std::path::Path) -> Option<usize> {
+        let file_name = path.file_name()?.to_str()?;
+        file_name
+            .strip_prefix("request_")?
+            .strip_suffix(".json")?
+            .parse()
+            .ok()
+    }
+
+    fn request_fixture_paths(case_dir: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
+        let mut paths: Vec<_> = std::fs::read_dir(case_dir)
+            .unwrap_or_else(|e| panic!("cannot read fixture dir {}: {e}", case_dir.display()))
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                request_fixture_number(&path).map(|n| (n, path))
+            })
+            .collect();
+        paths.sort_by_key(|(n, _)| *n);
+        paths
+    }
+
+    fn load_request_fixtures(case: &str, case_dir: &std::path::Path) -> Vec<LoadedRequestFixture> {
+        let paths = request_fixture_paths(case_dir);
+        assert!(!paths.is_empty(), "[{case}] missing request_1.json");
+        for (idx, (n, _)) in paths.iter().enumerate() {
+            assert_eq!(
+                *n,
+                idx + 1,
+                "[{case}] request_N.json files must be contiguous starting at request_1.json"
+            );
+        }
+
+        paths
+            .into_iter()
+            .map(|(number, path)| {
+                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                let fixture: RequestFixture = serde_json::from_str(
+                    &std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("[{case}/{name}] reading fixture: {e}")),
+                )
+                .unwrap_or_else(|e| panic!("[{case}/{name}] parsing fixture: {e}"));
+                let request: CreateChatCompletionRequest =
+                    serde_json::from_value(fixture.request.clone())
+                        .unwrap_or_else(|e| panic!("[{case}/{name}] parsing request: {e}"));
+                assert!(
+                    request.stream != Some(true),
+                    "[{case}/{name}] streaming fixtures are not supported"
+                );
+                LoadedRequestFixture {
+                    number,
+                    name,
+                    fixture,
+                    request,
+                }
+            })
+            .collect()
+    }
+
+    async fn start_fixture_server(
+        state: AppState,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let app = router(state);
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (format!("http://{addr}"), shutdown_tx, task)
+    }
+
+    fn push_json_failure(
+        failures: &mut Vec<String>,
+        label: &str,
+        kind: &str,
+        expected: &serde_json::Value,
+        actual: &serde_json::Value,
+    ) {
+        failures.push(format!(
+            "\n  fixture: {label} ({kind} mismatch)\n    expected: {}\n    actual:   {}",
+            serde_json::to_string_pretty(expected).unwrap(),
+            serde_json::to_string_pretty(actual).unwrap(),
+        ));
+    }
+
+    #[tokio::test]
+    async fn tokenization_fixtures() {
         let dir = fixtures_dir();
-        let mut states: HashMap<&'static str, AppState> = HashMap::new();
         let mut failures: Vec<String> = Vec::new();
         let mut case_count = 0;
+        let client = reqwest::Client::new();
 
         for entry in std::fs::read_dir(&dir)
             .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", dir.display()))
         {
-            let path = entry.unwrap().path();
-            if !path.is_dir() {
+            let case_dir = entry.unwrap().path();
+            if !case_dir.is_dir() {
                 continue;
             }
-            let case = path.file_name().unwrap().to_string_lossy().into_owned();
+            let case = case_dir.file_name().unwrap().to_string_lossy().into_owned();
+            let turns = load_request_fixtures(&case, &case_dir);
+            let model = turns[0].request.model.clone();
+            let _cfg = model_config_for_model(&model);
 
-            let request_str = std::fs::read_to_string(path.join("request.json"))
-                .unwrap_or_else(|e| panic!("[{case}] reading request.json: {e}"));
-            let req: CreateChatCompletionRequest = serde_json::from_str(&request_str)
-                .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
-
-            let model_dirs = find_model_dirs(&path);
-            if model_dirs.is_empty() {
-                failures.push(format!(
-                    "\n  fixture: {case}\n    no model subdirectories found — run: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture",
-                ));
-                continue;
+            for turn in &turns {
+                assert_eq!(
+                    turn.request.model, model,
+                    "[{case}/{}] all requests in a fixture case must use the same model",
+                    turn.name
+                );
+                assert_eq!(
+                    turn.fixture.output_tokens.len(),
+                    turn.fixture.output_logprobs.len(),
+                    "[{case}/{}] output_tokens and output_logprobs length mismatch",
+                    turn.name
+                );
             }
-            for (cfg, model_dir) in model_dirs {
-                let alias = cfg.alias;
-                let model = cfg.hf_id;
-                let state = states
-                    .entry(model)
-                    .or_insert_with(|| load_model(model, dummy_backend()));
 
-                let tokens_path = model_dir.join("tokens.json");
-                let fixture: TokensFixture = serde_json::from_str(
-                    &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens.json: {e}")),
-                )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens.json: {e}"));
+            let backend_calls = turns
+                .iter()
+                .map(|turn| ExpectedBackendCall {
+                    label: format!("{case}/{}", turn.name),
+                    input_tokens: turn.fixture.input_tokens.clone(),
+                    output_tokens: turn.fixture.output_tokens.clone(),
+                    output_logprobs: turn.fixture.output_logprobs.clone(),
+                })
+                .collect();
+            let backend = Arc::new(FixtureBackend::new(backend_calls));
+            let mut state = load_model(&model, backend.clone());
 
-                let (messages, tools) = chat::serialize_request_for_template(&req, cfg.tool_format)
-                    .expect("serialize failed");
-                let (prompt, actual) = chat::render_and_tokenize(state, &messages, tools.as_ref())
-                    .expect("render failed");
-                case_count += 1;
-
-                if actual != fixture.input_tokens {
-                    let div = fixture
-                        .input_tokens
-                        .iter()
-                        .zip(actual.iter())
-                        .position(|(a, b)| a != b)
-                        .unwrap_or_else(|| fixture.input_tokens.len().min(actual.len()));
-                    let start = div.saturating_sub(10);
-                    let exp_end = (div + 10).min(fixture.input_tokens.len());
-                    let act_end = (div + 10).min(actual.len());
-                    failures.push(format!(
-                        "\n  fixture: {case} [{alias}]\n    expected: {} tokens\n    actual:   {} tokens\n    first divergence at index {div}\n    expected[{start}..{exp_end}]: {:?}\n    actual[{start}..{act_end}]:   {:?}\n    rendered prompt:\n    <<<<<\n{prompt}\n    >>>>>",
-                        fixture.input_tokens.len(),
-                        actual.len(),
-                        &fixture.input_tokens[start..exp_end],
-                        &actual[start..act_end],
-                    ));
-                }
-
-                let txt_path = model_dir.join("decoded.txt");
-                let expected_txt = std::fs::read_to_string(&txt_path)
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] reading decoded.txt: {e}"));
-                let mut combined = fixture.input_tokens.clone();
-                combined.extend_from_slice(&fixture.output_tokens);
+            for turn in &turns {
+                let mut combined = turn.fixture.input_tokens.clone();
+                combined.extend_from_slice(&turn.fixture.output_tokens);
                 let decoded = state
                     .tokenizer
                     .decode(&combined, false)
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] decoding tokens: {e}"));
+                    .unwrap_or_else(|e| panic!("[{case}/{}] decoding tokens: {e}", turn.name));
+                let txt_path = case_dir.join(format!("{}.txt", turn.name));
+                let expected_txt = std::fs::read_to_string(&txt_path)
+                    .unwrap_or_else(|e| panic!("[{case}/{}] reading decoded txt: {e}", turn.name));
                 if decoded != expected_txt {
                     failures.push(format!(
-                        "\n  fixture: {case} [{alias}] (txt mismatch)\n    decoded.txt does not match decode(input_tokens ++ output_tokens).\n    Regenerate with: cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored\n    expected (decoded.txt):\n    <<<<<\n{expected_txt}\n    >>>>>\n    actual (decoded tokens):\n    <<<<<\n{decoded}\n    >>>>>",
+                        "\n  fixture: {case}/{} (txt mismatch)\n    expected {}:\n    <<<<<\n{expected_txt}\n    >>>>>\n    actual decode(input_tokens ++ output_tokens):\n    <<<<<\n{decoded}\n    >>>>>",
+                        turn.name,
+                        txt_path.display(),
                     ));
                 }
             }
+
+            let metadata = Arc::new(Mutex::new(
+                turns
+                    .iter()
+                    .map(|turn| ResponseMetadata {
+                        id: format!("turnstile-fixture-{case}-{}", turn.number),
+                        created: FIXTURE_CREATED,
+                    })
+                    .collect::<VecDeque<_>>(),
+            ));
+            state.response_metadata = Some(metadata.clone());
+
+            let (base_url, shutdown_tx, server_task) = start_fixture_server(state).await;
+
+            for turn in &turns {
+                case_count += 1;
+                let label = format!("{case}/{}", turn.name);
+                let response = client
+                    .post(format!("{base_url}/group/{case}/v1/chat/completions"))
+                    .json(&turn.fixture.request)
+                    .send()
+                    .await
+                    .unwrap_or_else(|e| panic!("[{label}] chat request failed: {e}"));
+                let status = response.status();
+                let body = response
+                    .text()
+                    .await
+                    .unwrap_or_else(|e| panic!("[{label}] reading response body: {e}"));
+                if status != reqwest::StatusCode::OK {
+                    failures.push(format!(
+                        "\n  fixture: {label}\n    expected HTTP 200, got {status}\n    body: {body}"
+                    ));
+                    continue;
+                }
+                let actual: serde_json::Value = serde_json::from_str(&body)
+                    .unwrap_or_else(|e| panic!("[{label}] parsing response json: {e}\n{body}"));
+                if actual != turn.fixture.response {
+                    push_json_failure(
+                        &mut failures,
+                        &label,
+                        "chat response",
+                        &turn.fixture.response,
+                        &actual,
+                    );
+                }
+            }
+
+            let training_response = client
+                .get(format!("{base_url}/group/{case}/v1/training/sequences"))
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("[{case}] training request failed: {e}"));
+            let status = training_response.status();
+            let body = training_response
+                .text()
+                .await
+                .unwrap_or_else(|e| panic!("[{case}] reading training body: {e}"));
+            if status != reqwest::StatusCode::OK {
+                failures.push(format!(
+                    "\n  fixture: {case}/training.json\n    expected HTTP 200, got {status}\n    body: {body}"
+                ));
+            } else {
+                let actual: serde_json::Value = serde_json::from_str(&body)
+                    .unwrap_or_else(|e| panic!("[{case}] parsing training json: {e}\n{body}"));
+                let expected_path = case_dir.join("training.json");
+                let expected: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(&expected_path)
+                        .unwrap_or_else(|e| panic!("[{case}] reading training.json: {e}")),
+                )
+                .unwrap_or_else(|e| panic!("[{case}] parsing training.json: {e}"));
+                if actual != expected {
+                    push_json_failure(&mut failures, &case, "training", &expected, &actual);
+                }
+            }
+
+            failures.extend(backend.take_failures());
+            let remaining_calls = backend.remaining_calls();
+            if remaining_calls != 0 {
+                failures.push(format!(
+                    "\n  fixture: {case}\n    fixture backend has {remaining_calls} unused response(s)"
+                ));
+            }
+            let remaining_metadata = metadata.lock().unwrap_or_else(|e| e.into_inner()).len();
+            if remaining_metadata != 0 {
+                failures.push(format!(
+                    "\n  fixture: {case}\n    response metadata queue has {remaining_metadata} unused value(s)"
+                ));
+            }
+
+            let _ = shutdown_tx.send(());
+            server_task.await.unwrap();
         }
 
         assert!(
             case_count > 0,
-            "no fixture/alias pairs found in {}",
+            "no request_N.json fixtures found in {}",
             dir.display()
         );
         assert!(
             failures.is_empty(),
             "tokenization fixture failures ({}):{}",
-            failures.len(),
-            failures.join("")
-        );
-    }
-
-    #[test]
-    fn tokenization_followup_prefix_fixtures() {
-        use std::collections::HashMap;
-        let dir = fixtures_dir();
-        let mut states: HashMap<&'static str, AppState> = HashMap::new();
-        let mut failures: Vec<String> = Vec::new();
-        let mut case_count = 0;
-
-        for entry in std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", dir.display()))
-        {
-            let path = entry.unwrap().path();
-            if !path.is_dir() {
-                continue;
-            }
-            let case = path.file_name().unwrap().to_string_lossy().into_owned();
-            let followups_path = path.join("followups.json");
-            assert!(
-                followups_path.exists(),
-                "[{case}] missing followups.json — every fixture must have a followup"
-            );
-
-            let request_value: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(path.join("request.json"))
-                    .unwrap_or_else(|e| panic!("[{case}] reading request.json: {e}")),
-            )
-            .unwrap_or_else(|e| panic!("[{case}] parsing request.json: {e}"));
-            let followups: Vec<FollowupFixture> =
-                serde_json::from_str(&std::fs::read_to_string(&followups_path).unwrap_or_else(
-                    |e| panic!("[{case}] reading {}: {e}", followups_path.display()),
-                ))
-                .unwrap_or_else(|e| panic!("[{case}] parsing {}: {e}", followups_path.display()));
-
-            for (cfg, model_dir) in find_model_dirs(&path) {
-                let alias = cfg.alias;
-                let model = cfg.hf_id;
-                let state = states
-                    .entry(model)
-                    .or_insert_with(|| load_model(model, dummy_backend()));
-
-                let response_path = model_dir.join("response.json");
-                assert!(
-                    response_path.exists(),
-                    "[{case}/{alias}] response.json missing"
-                );
-                let response_value: serde_json::Value = serde_json::from_str(
-                    &std::fs::read_to_string(&response_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading response.json: {e}")),
-                )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing response.json: {e}"));
-                let assistant_message = response_value
-                    .pointer("/choices/0/message")
-                    .unwrap_or_else(|| {
-                        panic!("[{case}/{alias}] response.json missing choices[0].message")
-                    })
-                    .clone();
-
-                let tokens_path = model_dir.join("tokens.json");
-                let fixture: TokensFixture = serde_json::from_str(
-                    &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens.json: {e}")),
-                )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens.json: {e}"));
-
-                let mut prefix = fixture.input_tokens;
-                prefix.extend_from_slice(&fixture.output_tokens);
-
-                for followup in &followups {
-                    let mut followup_request_value = request_value.clone();
-                    let messages = followup_request_value
-                        .get_mut("messages")
-                        .and_then(serde_json::Value::as_array_mut)
-                        .unwrap_or_else(|| panic!("[{case}] request.json missing messages array"));
-                    messages.push(assistant_message.clone());
-                    messages.extend(followup.append_messages.iter().cloned());
-
-                    let req: CreateChatCompletionRequest =
-                        serde_json::from_value(followup_request_value).unwrap_or_else(|e| {
-                            panic!(
-                                "[{case}/{alias}/{}] parsing follow-up request: {e}",
-                                followup.name
-                            )
-                        });
-                    let (messages, tools) =
-                        chat::serialize_request_for_template(&req, cfg.tool_format)
-                            .expect("serialize failed");
-                    let (prompt, actual) =
-                        chat::render_and_tokenize(state, &messages, tools.as_ref())
-                            .expect("render failed");
-                    case_count += 1;
-
-                    if !actual.starts_with(&prefix) {
-                        let div = prefix
-                            .iter()
-                            .zip(actual.iter())
-                            .position(|(a, b)| a != b)
-                            .unwrap_or_else(|| prefix.len().min(actual.len()));
-                        let start = div.saturating_sub(10);
-                        let exp_end = (div + 10).min(prefix.len());
-                        let act_end = (div + 10).min(actual.len());
-                        failures.push(format!(
-                            "\n  fixture: {case} [{alias}/{}]\n    expected prefix: {} tokens\n    actual:          {} tokens\n    first divergence at index {div}\n    expected_prefix[{start}..{exp_end}]: {:?}\n    actual[{start}..{act_end}]:          {:?}\n    rendered follow-up prompt:\n    <<<<<\n{prompt}\n    >>>>>",
-                            followup.name,
-                            prefix.len(),
-                            actual.len(),
-                            &prefix[start..exp_end],
-                            &actual[start..act_end],
-                        ));
-                    }
-                }
-            }
-        }
-
-        assert!(
-            case_count > 0,
-            "no follow-up fixture pairs found in {}",
-            dir.display()
-        );
-        assert!(
-            failures.is_empty(),
-            "tokenization follow-up prefix failures ({}):{}",
-            failures.len(),
-            failures.join("")
-        );
-    }
-
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct TokensFixture {
-        input_tokens: Vec<u32>,
-        output_tokens: Vec<u32>,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct FollowupFixture {
-        name: String,
-        append_messages: Vec<serde_json::Value>,
-    }
-
-    fn find_model_dirs(
-        case_dir: &std::path::Path,
-    ) -> Vec<(&'static ModelConfig, std::path::PathBuf)> {
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(case_dir).unwrap() {
-            let path = entry.unwrap().path();
-            if !path.is_dir() {
-                continue;
-            }
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let cfg = MODEL_CONFIGS
-                .iter()
-                .find(|c| c.alias == name)
-                .unwrap_or_else(|| panic!("unknown model directory: {name}"));
-            out.push((cfg, path));
-        }
-        out.sort_by(|a, b| a.0.alias.cmp(b.0.alias));
-        out
-    }
-
-    #[test]
-    #[ignore]
-    fn regenerate_tokenization_fixtures() {
-        use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
-
-        let client = reqwest::blocking::Client::new();
-        let dir = fixtures_dir();
-
-        for cfg in MODEL_CONFIGS {
-            let env_key = format!("BACKEND_URL_{}", cfg.alias.to_uppercase());
-            let backend_url =
-                std::env::var(&env_key).unwrap_or_else(|_| "http://localhost:30000".into());
-            let state = load_model(cfg.hf_id, dummy_backend());
-
-            for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
-                let path = entry.unwrap().path();
-                if !path.is_dir() {
-                    continue;
-                }
-                let case = path.file_name().unwrap().to_string_lossy().into_owned();
-
-                let model_dir = path.join(cfg.alias);
-                let json_path = model_dir.join("tokens.json");
-                if json_path.exists() {
-                    eprintln!("[{case}/{}] skipping (already exists)", cfg.alias);
-                    continue;
-                }
-                if !model_dir.exists()
-                    && find_model_dirs(&path)
-                        .iter()
-                        .any(|(c, _)| c.alias != cfg.alias)
-                {
-                    eprintln!(
-                        "[{case}/{}] skipping (other models present, this one excluded)",
-                        cfg.alias
-                    );
-                    continue;
-                }
-
-                let request_str = std::fs::read_to_string(path.join("request.json"))
-                    .unwrap_or_else(|e| panic!("[{case}] request.json: {e}"));
-                let req: CreateChatCompletionRequest = serde_json::from_str(&request_str).unwrap();
-                let (messages, tools) = chat::serialize_request_for_template(&req, cfg.tool_format)
-                    .expect("serialize failed");
-                let (prompt, _) = chat::render_and_tokenize(&state, &messages, tools.as_ref())
-                    .expect("render failed");
-
-                let resp = client
-                    .post(format!("{backend_url}/tokenize"))
-                    .json(&serde_json::json!({"model": cfg.hf_id, "prompt": prompt}))
-                    .send()
-                    .expect("sglang /tokenize request failed");
-                let body: serde_json::Value = resp.json().unwrap();
-                let input_tokens: Vec<u32> =
-                    serde_json::from_value(body["tokens"].clone()).unwrap();
-
-                let gen_req = GenerateRequest {
-                    input_ids: input_tokens.clone(),
-                    sampling_params: SamplingParams {
-                        max_new_tokens: 256,
-                        temperature: Some(0.0),
-                        top_p: None,
-                        stop: None,
-                        frequency_penalty: None,
-                        presence_penalty: None,
-                    },
-                    return_logprob: true,
-                };
-
-                let gen_resp = client
-                    .post(format!("{backend_url}/generate"))
-                    .json(&gen_req)
-                    .send()
-                    .unwrap_or_else(|e| {
-                        panic!("[{case}/{}] generate request failed: {e}", cfg.alias)
-                    });
-                let gen_data: GenerateResponse = gen_resp.json().unwrap_or_else(|e| {
-                    panic!("[{case}/{}] generate response parse: {e}", cfg.alias)
-                });
-
-                let fixture = TokensFixture {
-                    input_tokens: input_tokens.clone(),
-                    output_tokens: gen_data.output_ids,
-                };
-
-                std::fs::create_dir_all(&model_dir).unwrap();
-
-                std::fs::write(&json_path, serde_json::to_string(&fixture).unwrap() + "\n")
-                    .unwrap();
-
-                let mut combined = fixture.input_tokens.clone();
-                combined.extend_from_slice(&fixture.output_tokens);
-                let decoded = state.tokenizer.decode(&combined, false).unwrap();
-                std::fs::write(model_dir.join("decoded.txt"), &decoded).unwrap();
-
-                eprintln!(
-                    "[{case}/{}] wrote {} input + {} output tokens",
-                    cfg.alias,
-                    fixture.input_tokens.len(),
-                    fixture.output_tokens.len(),
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn regenerate_response_fixtures() {
-        let dir = fixtures_dir();
-
-        for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
-            let path = entry.unwrap().path();
-            if !path.is_dir() {
-                continue;
-            }
-            let case = path.file_name().unwrap().to_string_lossy().into_owned();
-
-            let request_str = std::fs::read_to_string(path.join("request.json"))
-                .unwrap_or_else(|e| panic!("[{case}] request.json: {e}"));
-            let req: CreateChatCompletionRequest = serde_json::from_str(&request_str).unwrap();
-
-            for (cfg, model_dir) in find_model_dirs(&path) {
-                let response_path = model_dir.join("response.json");
-                if response_path.exists() {
-                    eprintln!("[{case}/{}] skipping response (already exists)", cfg.alias);
-                    continue;
-                }
-
-                let state = load_model(cfg.hf_id, dummy_backend());
-
-                let tokens_path = model_dir.join("tokens.json");
-                let fixture: TokensFixture =
-                    serde_json::from_str(&std::fs::read_to_string(&tokens_path).unwrap_or_else(
-                        |e| panic!("[{case}/{}] reading tokens.json: {e}", cfg.alias),
-                    ))
-                    .unwrap_or_else(|e| panic!("[{case}/{}] parsing tokens.json: {e}", cfg.alias));
-
-                let text = state
-                    .tokenizer
-                    .decode(&fixture.output_tokens, true)
-                    .unwrap_or_else(|e| panic!("[{case}/{}] decode: {e}", cfg.alias));
-
-                let response = chat::build_response(
-                    format!("turnstile-fixture-{case}"),
-                    &req.model,
-                    &text,
-                    fixture.input_tokens.len() as u32,
-                    fixture.output_tokens.len() as u32,
-                    cfg.tool_format,
-                    true,
-                );
-
-                std::fs::write(
-                    &response_path,
-                    serde_json::to_string_pretty(&response).unwrap() + "\n",
-                )
-                .unwrap();
-
-                eprintln!(
-                    "[{case}/{}] wrote response to {}",
-                    cfg.alias,
-                    response_path.display()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn response_fixtures() {
-        use std::collections::HashMap;
-        let dir = fixtures_dir();
-        let mut states: HashMap<&'static str, AppState> = HashMap::new();
-        let mut failures: Vec<String> = Vec::new();
-        let mut case_count = 0;
-
-        for entry in std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", dir.display()))
-        {
-            let path = entry.unwrap().path();
-            if !path.is_dir() {
-                continue;
-            }
-            let case = path.file_name().unwrap().to_string_lossy().into_owned();
-
-            let request_str = std::fs::read_to_string(path.join("request.json"))
-                .unwrap_or_else(|e| panic!("[{case}] request.json: {e}"));
-            let req: CreateChatCompletionRequest = serde_json::from_str(&request_str).unwrap();
-
-            for (cfg, model_dir) in find_model_dirs(&path) {
-                let alias = cfg.alias;
-                let model = cfg.hf_id;
-                let state = states
-                    .entry(model)
-                    .or_insert_with(|| load_model(model, dummy_backend()));
-
-                let response_path = model_dir.join("response.json");
-                assert!(
-                    response_path.exists(),
-                    "[{case}/{alias}] response.json missing"
-                );
-
-                let tokens_path = model_dir.join("tokens.json");
-                let fixture: TokensFixture = serde_json::from_str(
-                    &std::fs::read_to_string(&tokens_path)
-                        .unwrap_or_else(|e| panic!("[{case}/{alias}] reading tokens.json: {e}")),
-                )
-                .unwrap_or_else(|e| panic!("[{case}/{alias}] parsing tokens.json: {e}"));
-
-                let text = state
-                    .tokenizer
-                    .decode(&fixture.output_tokens, true)
-                    .unwrap_or_else(|e| panic!("[{case}/{alias}] decode: {e}"));
-
-                let actual = chat::build_response(
-                    format!("turnstile-fixture-{case}"),
-                    &req.model,
-                    &text,
-                    fixture.input_tokens.len() as u32,
-                    fixture.output_tokens.len() as u32,
-                    cfg.tool_format,
-                    true,
-                );
-
-                let expected: serde_json::Value =
-                    serde_json::from_str(&std::fs::read_to_string(&response_path).unwrap())
-                        .unwrap();
-                let actual_val = serde_json::to_value(&actual).unwrap();
-
-                case_count += 1;
-
-                let mut expected_cmp = expected.clone();
-                let mut actual_cmp = actual_val.clone();
-                expected_cmp.as_object_mut().unwrap().remove("created");
-                actual_cmp.as_object_mut().unwrap().remove("created");
-
-                if expected_cmp != actual_cmp {
-                    failures.push(format!(
-                        "\n  fixture: {case} [{alias}] (response mismatch)\n    expected: {}\n    actual:   {}",
-                        serde_json::to_string_pretty(&expected_cmp).unwrap(),
-                        serde_json::to_string_pretty(&actual_cmp).unwrap(),
-                    ));
-                }
-            }
-        }
-
-        assert!(
-            case_count > 0,
-            "no response fixture pairs found in {}",
-            dir.display()
-        );
-        assert!(
-            failures.is_empty(),
-            "response fixture failures ({}):{}",
             failures.len(),
             failures.join("")
         );

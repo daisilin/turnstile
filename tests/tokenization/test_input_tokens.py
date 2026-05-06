@@ -6,15 +6,19 @@ crate) matches the reference HuggingFace Python implementation.
 
 import json
 
-from conftest import FIXTURES_DIR, MODEL_CONFIGS, get_processor
+import pytest
+
+from conftest import FIXTURES_DIR, MODEL_CONFIGS, alias_for_model, get_processor
 from transforms import normalize_tools_for_template, prepare_messages_for_template
 
 
-def test_input_tokens_match_fixture(case_name: str, alias: str) -> None:
+def test_input_tokens_match_fixture(case_name: str, request_name: str) -> None:
     case_dir = FIXTURES_DIR / case_name
+    fixture = json.loads((case_dir / f"{request_name}.json").read_text())
+    request = fixture["request"]
+    alias = alias_for_model(request["model"])
     hf_id = MODEL_CONFIGS[alias]
 
-    request = json.loads((case_dir / "request.json").read_text())
     messages = request["messages"]
     tools = request.get("tools")
 
@@ -33,7 +37,6 @@ def test_input_tokens_match_fixture(case_name: str, alias: str) -> None:
 
     token_ids = processor.encode(rendered, add_special_tokens=False)
 
-    fixture = json.loads((case_dir / alias / "tokens.json").read_text())
     expected = fixture["input_tokens"]
 
     if token_ids != expected:

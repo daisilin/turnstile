@@ -1,8 +1,0 @@
-[
-  {
-    "name": "user_followup",
-    "append_messages": [
-      {"role": "user", "content": [{"type": "text", "text": "now add 456"}]}
-    ]
-  }
-]

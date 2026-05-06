@@ -1,4 +1,4 @@
-.PHONY: e2e e2e-up e2e-down test-tokenization
+.PHONY: e2e e2e-up e2e-down test-tokenization regenerate-tokenization-fixtures
 
 e2e:
 	./tests/e2e/run.sh
@@ -11,3 +11,6 @@ e2e-down:
 
 test-tokenization:
 	cd tests/tokenization && uv run --group test pytest
+
+regenerate-tokenization-fixtures:
+	cargo run -p turnstile-core --bin regenerate_tokenization_fixtures

@@ -1,72 +1,59 @@
 # Tokenization Fixtures
 
-Each subdirectory is a test case with a `request.json` (OpenAI chat completion
-request) and per-model subdirectories containing token fixtures.
+Each subdirectory is an ordered chat-completion fixture case. A case drives
+real Turnstile HTTP handling against a mocked sglang backend, then compares the
+recorded training output.
 
 ## Directory structure
 
 ```
 <case>/
-  request.json          # shared input request
-  followups.json        # optional multi-turn follow-up messages
-  <model_alias>/
-    tokens.json         # {"input_tokens": [...], "output_tokens": [...]}
-    decoded.txt         # human-readable decode(input_tokens ++ output_tokens)
-    response.json       # expected chat completion response
+  request_1.json       # request/expected-token/expected-response envelope
+  request_1.txt        # decode(input_tokens ++ output_tokens)
+  request_2.json       # optional next turn in the same group
+  request_2.txt
+  training.json        # expected /group/<case>/v1/training/sequences response
 ```
 
-## How the tests work
+## Request envelope
 
-`tokenization_fixtures` renders each request through turnstile's pipeline
-(serialize_request_for_template -> render_and_tokenize) and diffs the input
-token IDs against the fixture. It also verifies that `decoded.txt` matches
-`decode(input_tokens ++ output_tokens)`.
+```
+{
+  "request": { "...OpenAI chat completion request..." },
+  "input_tokens": [1, 2, 3],
+  "output_tokens": [4, 5],
+  "output_logprobs": [-0.1, -0.2],
+  "response": { "...expected Turnstile chat completion response..." }
+}
+```
 
-`tokenization_followup_prefix_fixtures` verifies a multi-turn invariant: if
-request x produces response y, then a follow-up request built as
-x.messages + y.choices[0].message + followups.json append_messages must render
-tokens whose prefix is x's input tokens plus y's output tokens.
+The fixture test sends each `request_N.json` in numeric order. The mocked
+backend asserts that Turnstile sent exactly `input_tokens`, responds with
+`output_tokens` and `output_logprobs`, then the test compares Turnstile's chat
+completion response to `response`.
 
-`response_fixtures` verifies that `response.json` matches what
-`chat::build_response` produces from the fixture's output tokens.
+After all requests in a case finish, the test calls
+`/group/<case>/v1/training/sequences` and compares the body to `training.json`.
+Multi-turn cases should include `request_1.json`, `request_2.json`, and so on
+with no gaps. The regenerator processes those turns in numeric order and writes
+one `training.json` for the whole case.
 
-## Adding a new test fixture
+Fixture responses use deterministic metadata:
 
-1. **Add a `request.json`** — create a new case directory, or pick an existing
-   case that doesn't yet have a subdirectory for your model.
+```
+id:      turnstile-fixture-<case>-<N>
+created: 1700000000
+```
 
-2. **Generate input tokens** — run the Python tokenization test to verify input
-   tokens via the canonical HuggingFace tokenizer (the source of truth):
-   ```
-   make test-tokenization
-   ```
-
-3. **Verify Rust matches Python** — the Rust `tokenization_fixtures` test uses
-   the same fixtures. Run it to confirm the Rust pipeline agrees:
-   ```
-   cargo test -p turnstile-core tokenization_fixtures -- --nocapture
-   ```
-
-4. **Record output tokens from sglang** — start sglang for your model, then run
-   the ignored regeneration test to call `/generate` and record output tokens:
-   ```
-   BACKEND_URL_QWEN2_5_0_5B_INSTRUCT=http://localhost:30000 \
-   cargo test -p turnstile-core regenerate_tokenization_fixtures -- --ignored --nocapture
-   ```
-   Each model uses `$BACKEND_URL_<ALIAS>` (uppercased alias), defaulting to
-   http://localhost:30000 if unset.
-
-5. **Add followups** — add (or use existing) `followups.json` to test multi-turn
-   prefix invariant. Run `tokenization_followup_prefix_fixtures` to verify.
-
-6. **Done!** All three test suites (Python input tokens, Rust input tokens, Rust
-   followup prefix) should pass.
+Streaming requests are intentionally not supported by this fixture system.
 
 ## Regenerating fixtures
 
-`regenerate_tokenization_fixtures` runs `/generate` for output tokens and
-decodes the combined sequence for `decoded.txt`. Requires sglang running
-for each model.
+Use the standalone Rust regeneration binary against a real sglang backend:
 
-`regenerate_response_fixtures` rebuilds `response.json` from existing token
-fixtures using `chat::build_response`. Does not require sglang.
+```
+BACKEND_URL=http://localhost:30000 make regenerate-tokenization-fixtures
+```
+
+The binary updates request envelopes, `request_N.txt`, and `training.json` from
+the actual backend output. Set `CASE=<case>` to regenerate one case.

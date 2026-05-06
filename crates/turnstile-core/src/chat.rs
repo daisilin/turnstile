@@ -347,19 +347,16 @@ pub async fn chat_completions(
 }
 
 #[allow(deprecated)]
-pub(crate) fn build_response(
+pub(crate) fn build_response_at(
     id: String,
     model: &str,
+    created: u32,
     text: &str,
     prompt_tokens: u32,
     completion_tokens: u32,
     tool_call_format: ToolCallFormat,
     seeded: bool,
 ) -> CreateChatCompletionResponse {
-    let created = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
     let chunks = build_stream_chunks(&id, model, created, text, tool_call_format, seeded);
     accumulate_chunks(
         &id,
@@ -378,6 +375,7 @@ struct CompletionResult {
     prompt_tokens: u32,
     token_texts: Vec<String>,
     tool_call_format: ToolCallFormat,
+    seeded: bool,
 }
 
 #[allow(deprecated)]
@@ -386,12 +384,25 @@ async fn complete(
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<CompletionResult, AppError> {
-    let id = format!("turnstile-{}", uuid::Uuid::new_v4());
     let result = call_backend(state, req).await?;
-    let created = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as u32;
+    let metadata = state.response_metadata.as_ref().map(|queue| {
+        queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+            .expect("fixture response metadata queue exhausted")
+    });
+    let id = metadata
+        .as_ref()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| format!("turnstile-{}", uuid::Uuid::new_v4()));
+    let created = metadata.as_ref().map(|m| m.created).unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as u32
+    });
+    let seeded = metadata.is_some();
 
     let mut token_texts: Vec<String> = Vec::with_capacity(result.output_ids.len());
     for (i, _) in result.output_ids.iter().enumerate() {
@@ -445,20 +456,22 @@ async fn complete(
         prompt_tokens,
         token_texts,
         tool_call_format: state.tool_call_format,
+        seeded,
     })
 }
 
 fn format_non_stream(cr: CompletionResult) -> Response {
     let text: String = cr.token_texts.concat();
     let completion_tokens = cr.token_texts.len() as u32;
-    let response = build_response(
+    let response = build_response_at(
         cr.id,
         &cr.model,
+        cr.created,
         &text,
         cr.prompt_tokens,
         completion_tokens,
         cr.tool_call_format,
-        false,
+        cr.seeded,
     );
     Json(response).into_response()
 }
@@ -471,7 +484,7 @@ fn format_stream(cr: CompletionResult) -> Response {
         cr.created,
         &text,
         cr.tool_call_format,
-        false,
+        cr.seeded,
     );
 
     let stream = tokio_stream::iter(chunks)

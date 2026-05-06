@@ -13,10 +13,9 @@ use serde::Serialize;
 use tokio_stream::StreamExt;
 use tracing::Instrument;
 
-use crate::audit;
 use crate::error::AppError;
 use crate::output::{ToolCallFormat, parse_tool_calls};
-use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
+use crate::sglang::{GenerateRequest, SamplingParams};
 use crate::{AppState, GroupId, RequestRecord};
 
 #[derive(Serialize)]
@@ -235,8 +234,6 @@ pub(crate) fn render_and_tokenize(
 async fn call_backend(
     state: &AppState,
     req: &CreateChatCompletionRequest,
-    group_id: &str,
-    response_id: &str,
 ) -> Result<BackendResult, AppError> {
     let (messages_json, tools_json) = serialize_request_for_template(req, state.tool_call_format)?;
     let (prompt, input_ids) = render_and_tokenize(state, &messages_json, tools_json.as_ref())?;
@@ -262,22 +259,9 @@ async fn call_backend(
         return_logprob: true,
     };
 
-    let client = &state.http_client;
-    let backend = &state.backend_url;
-
     let backend_start = std::time::Instant::now();
 
-    let gen_resp = client
-        .post(format!("{backend}/generate"))
-        .json(&gen_req)
-        .send()
-        .await
-        .map_err(|e| AppError::BackendUnavailable(format!("backend request failed: {e}")))?;
-
-    let gen_data: GenerateResponse = gen_resp
-        .json()
-        .await
-        .map_err(|e| AppError::BackendUnavailable(format!("backend response parse error: {e}")))?;
+    let gen_data = state.backend.generate(&gen_req).await?;
 
     let backend_latency_ms = backend_start.elapsed().as_millis() as u64;
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);
@@ -304,23 +288,7 @@ async fn call_backend(
         "chat completion finished"
     );
 
-    let rendered_prompt = prompt.clone();
-
-    if let Some(cfg) = &state.audit_config {
-        let audit_input = audit::AuditInput {
-            config: std::sync::Arc::clone(cfg),
-            client: state.http_client.clone(),
-            backend_url: state.backend_url.clone(),
-            model: req.model.clone(),
-            group_id: group_id.to_string(),
-            request_id: response_id.to_string(),
-            rendered_prompt: prompt,
-            turnstile_input_ids: input_ids.clone(),
-            original_messages: messages_json,
-            original_tools: tools_json,
-        };
-        tokio::spawn(audit::run_audit(audit_input));
-    }
+    let rendered_prompt = prompt;
 
     Ok(BackendResult {
         input_ids,
@@ -419,7 +387,7 @@ async fn complete(
     req: &CreateChatCompletionRequest,
 ) -> Result<CompletionResult, AppError> {
     let id = format!("turnstile-{}", uuid::Uuid::new_v4());
-    let result = call_backend(state, req, &group_id.0, &id).await?;
+    let result = call_backend(state, req).await?;
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

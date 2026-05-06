@@ -1,9 +1,9 @@
-mod audit;
+pub mod backend;
 mod chat;
-mod error;
+pub mod error;
 mod output;
 mod server;
-mod sglang;
+pub mod sglang;
 mod template;
 mod tool_calls;
 pub mod training;
@@ -25,7 +25,10 @@ use serde::Serialize;
 use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::{Instrument, Level};
 
+pub use backend::Backend;
+pub use error::AppError;
 pub use server::{ServerConfig, ServerHandle};
+pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams};
 
 fn backend_url_from_env() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())
@@ -37,18 +40,6 @@ fn listen_addr() -> String {
 
 fn model_name() -> String {
     env::var("MODEL_NAME").expect("MODEL_NAME must be set")
-}
-
-fn audit_enabled() -> bool {
-    env::var("TURNSTILE_AUDIT")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
-fn audit_log_path() -> std::path::PathBuf {
-    env::var("TURNSTILE_AUDIT_LOG")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("turnstile-audit.jsonl"))
 }
 
 fn request_log_path() -> Option<std::path::PathBuf> {
@@ -75,9 +66,7 @@ pub(crate) struct AppState {
     pub(crate) tokenizer: Arc<tokenizers::Tokenizer>,
     pub(crate) chat_template: Arc<minijinja::Environment<'static>>,
     pub(crate) request_log: Arc<Mutex<Vec<RequestRecord>>>,
-    pub(crate) backend_url: String,
-    pub(crate) http_client: reqwest::Client,
-    pub(crate) audit_config: Option<Arc<audit::AuditConfig>>,
+    pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
 }
@@ -118,7 +107,7 @@ fn tool_call_format_for_model(model: &str, template: &str) -> output::ToolCallFo
     }
 }
 
-fn load_model(model: &str, backend_url: String) -> AppState {
+fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
     let tokenizer = if is_local_path(model) {
@@ -137,17 +126,6 @@ fn load_model(model: &str, backend_url: String) -> AppState {
     let tool_call_format = tool_call_format_for_model(model, &template_str);
     let env = template::build_environment(template_str);
 
-    let audit_config = if audit_enabled() {
-        let cfg = audit::AuditConfig {
-            log_path: audit_log_path(),
-        };
-        tracing::info!(path = %cfg.log_path.display(), "tokenization audit enabled");
-        Some(Arc::new(cfg))
-    } else {
-        tracing::info!("tokenization audit disabled");
-        None
-    };
-
     let req_log_path = request_log_path();
     if let Some(ref p) = req_log_path {
         tracing::info!(path = %p.display(), "request logging enabled");
@@ -157,9 +135,7 @@ fn load_model(model: &str, backend_url: String) -> AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
         request_log: Arc::new(Mutex::new(Vec::new())),
-        backend_url,
-        http_client: reqwest::Client::new(),
-        audit_config,
+        backend,
         tool_call_format,
         request_log_path: req_log_path,
     }
@@ -244,9 +220,16 @@ mod tests {
 
     const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
 
+    fn dummy_backend() -> Arc<dyn backend::Backend> {
+        Arc::new(backend::HttpBackend {
+            client: reqwest::Client::new(),
+            url: "http://localhost:30000".to_string(),
+        })
+    }
+
     #[test]
     fn load_tokenizer_and_template() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         state
             .chat_template
             .get_template("chat")
@@ -255,7 +238,7 @@ mod tests {
 
     #[test]
     fn render_chat_template() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         let messages = serde_json::json!([
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Hello"}
@@ -275,7 +258,7 @@ mod tests {
 
     #[test]
     fn tokenize_roundtrip() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         let text = "Hello, world!";
         let encoding = state.tokenizer.encode(text, false).unwrap();
         let ids = encoding.get_ids();
@@ -384,7 +367,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_conversation() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather in SF?"},
             {
@@ -440,7 +423,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_with_tools_context() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "What's the weather?"}
         ]);
@@ -486,7 +469,7 @@ mod tests {
 
     #[test]
     fn tojson_uses_python_spacing() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         let tools = serde_json::json!([{
             "type": "function",
             "function": {
@@ -614,7 +597,7 @@ mod tests {
                 let model = cfg.hf_id;
                 let state = states
                     .entry(model)
-                    .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
+                    .or_insert_with(|| load_model(model, dummy_backend()));
 
                 let tokens_path = model_dir.join("tokens.json");
                 let fixture: TokensFixture = serde_json::from_str(
@@ -716,7 +699,7 @@ mod tests {
                 let model = cfg.hf_id;
                 let state = states
                     .entry(model)
-                    .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
+                    .or_insert_with(|| load_model(model, dummy_backend()));
 
                 let response_path = model_dir.join("response.json");
                 assert!(
@@ -846,9 +829,9 @@ mod tests {
 
         for cfg in MODEL_CONFIGS {
             let env_key = format!("BACKEND_URL_{}", cfg.alias.to_uppercase());
-            let backend =
+            let backend_url =
                 std::env::var(&env_key).unwrap_or_else(|_| "http://localhost:30000".into());
-            let state = load_model(cfg.hf_id, backend.clone());
+            let state = load_model(cfg.hf_id, dummy_backend());
 
             for entry in std::fs::read_dir(&dir).expect("fixtures dir missing") {
                 let path = entry.unwrap().path();
@@ -884,7 +867,7 @@ mod tests {
                     .expect("render failed");
 
                 let resp = client
-                    .post(format!("{backend}/tokenize"))
+                    .post(format!("{backend_url}/tokenize"))
                     .json(&serde_json::json!({"model": cfg.hf_id, "prompt": prompt}))
                     .send()
                     .expect("sglang /tokenize request failed");
@@ -906,7 +889,7 @@ mod tests {
                 };
 
                 let gen_resp = client
-                    .post(format!("{backend}/generate"))
+                    .post(format!("{backend_url}/generate"))
                     .json(&gen_req)
                     .send()
                     .unwrap_or_else(|e| {
@@ -964,7 +947,7 @@ mod tests {
                     continue;
                 }
 
-                let state = load_model(cfg.hf_id, "http://localhost:30000".into());
+                let state = load_model(cfg.hf_id, dummy_backend());
 
                 let tokens_path = model_dir.join("tokens.json");
                 let fixture: TokensFixture =
@@ -1029,7 +1012,7 @@ mod tests {
                 let model = cfg.hf_id;
                 let state = states
                     .entry(model)
-                    .or_insert_with(|| load_model(model, "http://localhost:30000".into()));
+                    .or_insert_with(|| load_model(model, dummy_backend()));
 
                 let response_path = model_dir.join("response.json");
                 assert!(
@@ -1096,7 +1079,7 @@ mod tests {
 
     #[test]
     fn render_parallel_tool_calls() {
-        let state = load_model(MODEL, "http://localhost:30000".into());
+        let state = load_model(MODEL, dummy_backend());
         let mut messages = serde_json::json!([
             {"role": "user", "content": "Weather in SF and NYC?"},
             {

@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use crate::{AppState, load_model, router, training};
+use crate::{AppState, backend, load_model, router, training};
 
 pub struct ServerConfig {
     pub backend_url: String,
@@ -20,7 +21,15 @@ pub struct ServerHandle {
 
 impl ServerHandle {
     pub fn new(config: ServerConfig) -> Self {
-        let state = load_model(&config.model, config.backend_url);
+        let backend = Arc::new(backend::HttpBackend {
+            client: reqwest::Client::new(),
+            url: config.backend_url.clone(),
+        });
+        Self::with_backend(config, backend)
+    }
+
+    pub fn with_backend(config: ServerConfig, backend: Arc<dyn backend::Backend>) -> Self {
+        let state = load_model(&config.model, backend);
         Self {
             state,
             listen_addr: config.listen_addr,

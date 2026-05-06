@@ -100,6 +100,20 @@ fn load_chat_template(model: &str) -> String {
 }
 
 
+fn tool_call_format_for_model(model: &str, template: &str) -> output::ToolCallFormat {
+    if model.to_ascii_lowercase().contains("qwen3") {
+        assert!(
+            template.contains("message.reasoning_content is string")
+                && template.contains("content.split('</think>')"),
+            "Qwen3 chat template should expose reasoning_content and split <think> blocks"
+        );
+        output::ToolCallFormat::Qwen3ToolCall
+    } else {
+        output::ToolCallFormat::QwenToolCall
+    }
+}
+
+
 fn load_model(model: &str, backend_url: String) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
@@ -113,6 +127,7 @@ fn load_model(model: &str, backend_url: String) -> AppState {
     };
 
     let template_str = load_chat_template(model);
+    let tool_call_format = tool_call_format_for_model(model, &template_str);
     let env = template::build_environment(template_str);
 
     let audit_config = if audit_enabled() {
@@ -138,7 +153,7 @@ fn load_model(model: &str, backend_url: String) -> AppState {
         backend_url,
         http_client: reqwest::Client::new(),
         audit_config,
-        tool_call_format: output::ToolCallFormat::QwenToolCall,
+        tool_call_format,
         request_log_path: req_log_path,
     }
 }
@@ -544,7 +559,7 @@ mod tests {
 
     const MODEL_CONFIGS: &[ModelConfig] = &[
         ModelConfig { alias: "qwen2_5_0_5b_instruct", hf_id: "Qwen/Qwen2.5-0.5B-Instruct", tool_format: ToolCallFormat::QwenToolCall },
-        ModelConfig { alias: "qwen3_0_6b", hf_id: "Qwen/Qwen3-0.6B", tool_format: ToolCallFormat::QwenToolCall },
+        ModelConfig { alias: "qwen3_0_6b", hf_id: "Qwen/Qwen3-0.6B", tool_format: ToolCallFormat::Qwen3ToolCall },
     ];
 
     fn fixtures_dir() -> std::path::PathBuf {

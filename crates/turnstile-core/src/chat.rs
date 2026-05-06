@@ -62,12 +62,13 @@ pub(crate) fn prepare_messages_for_template(
     messages: &mut serde_json::Value,
     tool_call_format: ToolCallFormat,
 ) {
-    let _ = tool_call_format;
     let Some(msgs) = messages.as_array_mut() else {
         return;
     };
     for msg in msgs {
         flatten_content_parts(msg);
+
+        normalize_empty_thinking_tool_call(msg, tool_call_format);
 
         let tool_calls = match msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
             Some(arr) if !arr.is_empty() => arr,
@@ -85,6 +86,34 @@ pub(crate) fn prepare_messages_for_template(
             }
         }
     }
+}
+
+fn normalize_empty_thinking_tool_call(
+    msg: &mut serde_json::Value,
+    tool_call_format: ToolCallFormat,
+) {
+    if tool_call_format != ToolCallFormat::Qwen3ToolCall {
+        return;
+    }
+    if msg.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+        return;
+    }
+    let has_tool_calls = msg
+        .get("tool_calls")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| !arr.is_empty());
+    if !has_tool_calls {
+        return;
+    }
+    let Some(content) = msg.get("content").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if content.trim() != "<think>\n</think>" {
+        return;
+    }
+
+    msg["content"] = serde_json::Value::String("<think>\n</think>\n".to_string());
+    msg["reasoning_content"] = serde_json::Value::String(String::new());
 }
 
 

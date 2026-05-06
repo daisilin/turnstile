@@ -5,6 +5,7 @@ use async_openai::types::chat::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ToolCallFormat {
     QwenToolCall,
+    Qwen3ToolCall,
 }
 
 pub(crate) struct ParsedOutput {
@@ -26,7 +27,9 @@ fn tool_call_id(counter: &mut Option<u32>) -> String {
 
 pub(crate) fn parse_tool_calls(text: &str, format: ToolCallFormat, seeded: bool) -> ParsedOutput {
     match format {
-        ToolCallFormat::QwenToolCall => parse_qwen_tool_calls(text, seeded),
+        ToolCallFormat::QwenToolCall | ToolCallFormat::Qwen3ToolCall => {
+            parse_qwen_tool_calls(text, seeded)
+        }
     }
 }
 

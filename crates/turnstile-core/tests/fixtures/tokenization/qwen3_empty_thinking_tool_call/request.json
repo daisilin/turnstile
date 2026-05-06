@@ -1,0 +1,21 @@
+{
+  "model": "Qwen/Qwen3-0.6B",
+  "messages": [
+    {"role": "user", "content": "Add 1 and 2."}
+  ],
+  "tools": [{
+    "type": "function",
+    "function": {
+      "name": "add",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "a": {"type": "number"},
+          "b": {"type": "number"}
+        },
+        "required": ["a", "b"]
+      },
+      "description": "Add two numbers"
+    }
+  }]
+}

@@ -64,10 +64,7 @@ pub(crate) async fn training_sequences(
     State(state): State<AppState>,
     Extension(group_id): Extension<GroupId>,
 ) -> Json<TrainingSequencesResponse> {
-    let log = state
-        .request_log
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let log = state.request_log.lock().unwrap_or_else(|e| e.into_inner());
     let sequences = sequences_for_group(&log, &group_id.0);
 
     tracing::info!(
@@ -255,7 +252,12 @@ mod tests {
         ];
 
         let seqs = sequences_for_group(&log, "g");
-        assert_eq!(seqs.len(), 2, "should merge into 2 sequences, got {}", seqs.len());
+        assert_eq!(
+            seqs.len(),
+            2,
+            "should merge into 2 sequences, got {}",
+            seqs.len()
+        );
 
         // Sequence A: merged from A1 + A2
         assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);

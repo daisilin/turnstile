@@ -2,9 +2,8 @@ use async_openai::types::chat::{
     ChatChoice, ChatChoiceStream, ChatCompletionMessageToolCall,
     ChatCompletionMessageToolCallChunk, ChatCompletionMessageToolCalls,
     ChatCompletionResponseMessage, ChatCompletionStreamResponseDelta, CompletionUsage,
-    CreateChatCompletionRequest, CreateChatCompletionResponse,
-    CreateChatCompletionStreamResponse, FinishReason, FunctionCall, FunctionCallStream,
-    FunctionType, Role, StopConfiguration,
+    CreateChatCompletionRequest, CreateChatCompletionResponse, CreateChatCompletionStreamResponse,
+    FinishReason, FunctionCall, FunctionCallStream, FunctionType, Role, StopConfiguration,
 };
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -116,7 +115,6 @@ fn normalize_empty_thinking_tool_call(
     msg["reasoning_content"] = serde_json::Value::String(String::new());
 }
 
-
 /// When `content` is an array of content parts, concatenate all text parts into
 /// a single string. Most chat templates expect `content` to be a plain string.
 /// See vLLM's _parse_chat_message_content_parts: https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/chat_utils.py
@@ -150,9 +148,15 @@ pub(crate) fn normalize_tools_for_template(tools: &mut serde_json::Value) {
         let Some(func) = tool.get("function") else {
             continue;
         };
-        let description = func.get("description").cloned().unwrap_or(serde_json::Value::Null);
+        let description = func
+            .get("description")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         let name = func.get("name").cloned().unwrap_or(serde_json::Value::Null);
-        let parameters = func.get("parameters").cloned().unwrap_or(serde_json::Value::Null);
+        let parameters = func
+            .get("parameters")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         let strict = func
             .get("strict")
             .cloned()
@@ -235,8 +239,7 @@ async fn call_backend(
     response_id: &str,
 ) -> Result<BackendResult, AppError> {
     let (messages_json, tools_json) = serialize_request_for_template(req, state.tool_call_format)?;
-    let (prompt, input_ids) =
-        render_and_tokenize(state, &messages_json, tools_json.as_ref())?;
+    let (prompt, input_ids) = render_and_tokenize(state, &messages_json, tools_json.as_ref())?;
     tracing::Span::current().record("input_tokens", input_ids.len());
 
     let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
@@ -274,9 +277,7 @@ async fn call_backend(
     let gen_data: GenerateResponse = gen_resp
         .json()
         .await
-        .map_err(|e| {
-            AppError::BackendUnavailable(format!("backend response parse error: {e}"))
-        })?;
+        .map_err(|e| AppError::BackendUnavailable(format!("backend response parse error: {e}")))?;
 
     let backend_latency_ms = backend_start.elapsed().as_millis() as u64;
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);
@@ -392,7 +393,14 @@ pub(crate) fn build_response(
         .unwrap_or_default()
         .as_secs() as u32;
     let chunks = build_stream_chunks(&id, model, created, text, tool_call_format, seeded);
-    accumulate_chunks(&id, model, created, prompt_tokens, completion_tokens, &chunks)
+    accumulate_chunks(
+        &id,
+        model,
+        created,
+        prompt_tokens,
+        completion_tokens,
+        &chunks,
+    )
 }
 
 struct CompletionResult {
@@ -437,7 +445,10 @@ async fn complete(
 
     if let Some(ref log_path) = state.request_log_path {
         let messages_json = serde_json::to_value(&req.messages).unwrap_or_default();
-        let tools_json = req.tools.as_ref().and_then(|t| serde_json::to_value(t).ok());
+        let tools_json = req
+            .tools
+            .as_ref()
+            .and_then(|t| serde_json::to_value(t).ok());
         let output_text: String = token_texts.concat();
         let entry = RequestLogEntry {
             timestamp: std::time::SystemTime::now()
@@ -472,13 +483,28 @@ async fn complete(
 fn format_non_stream(cr: CompletionResult) -> Response {
     let text: String = cr.token_texts.concat();
     let completion_tokens = cr.token_texts.len() as u32;
-    let response = build_response(cr.id, &cr.model, &text, cr.prompt_tokens, completion_tokens, cr.tool_call_format, false);
+    let response = build_response(
+        cr.id,
+        &cr.model,
+        &text,
+        cr.prompt_tokens,
+        completion_tokens,
+        cr.tool_call_format,
+        false,
+    );
     Json(response).into_response()
 }
 
 fn format_stream(cr: CompletionResult) -> Response {
     let text: String = cr.token_texts.concat();
-    let chunks = build_stream_chunks(&cr.id, &cr.model, cr.created, &text, cr.tool_call_format, false);
+    let chunks = build_stream_chunks(
+        &cr.id,
+        &cr.model,
+        cr.created,
+        &text,
+        cr.tool_call_format,
+        false,
+    );
 
     let stream = tokio_stream::iter(chunks)
         .map(|chunk| {
@@ -488,7 +514,9 @@ fn format_stream(cr: CompletionResult) -> Response {
         .chain(tokio_stream::once(Event::default().data("[DONE]")))
         .map(Ok::<_, std::convert::Infallible>);
 
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[allow(deprecated)]
@@ -552,9 +580,11 @@ fn build_stream_chunks(
     if let Some(ref tool_calls) = parsed.tool_calls {
         for (i, tc) in tool_calls.iter().enumerate() {
             let (tc_id, name, arguments) = match tc {
-                async_openai::types::chat::ChatCompletionMessageToolCalls::Function(f) => {
-                    (f.id.clone(), f.function.name.clone(), f.function.arguments.clone())
-                }
+                async_openai::types::chat::ChatCompletionMessageToolCalls::Function(f) => (
+                    f.id.clone(),
+                    f.function.name.clone(),
+                    f.function.arguments.clone(),
+                ),
                 _ => continue,
             };
             chunks.push(CreateChatCompletionStreamResponse {
@@ -634,8 +664,16 @@ fn accumulate_chunks(
             }
             if let Some(ref tcs) = choice.delta.tool_calls {
                 for tc in tcs {
-                    let name = tc.function.as_ref().and_then(|f| f.name.clone()).unwrap_or_default();
-                    let arguments = tc.function.as_ref().and_then(|f| f.arguments.clone()).unwrap_or_default();
+                    let name = tc
+                        .function
+                        .as_ref()
+                        .and_then(|f| f.name.clone())
+                        .unwrap_or_default();
+                    let arguments = tc
+                        .function
+                        .as_ref()
+                        .and_then(|f| f.arguments.clone())
+                        .unwrap_or_default();
                     let tc_id = tc.id.clone().unwrap_or_default();
                     tool_calls.push(ChatCompletionMessageToolCalls::Function(
                         ChatCompletionMessageToolCall {
@@ -662,7 +700,11 @@ fn accumulate_chunks(
                 role: Role::Assistant,
                 content,
                 refusal: None,
-                tool_calls: if tool_calls.is_empty() { None } else { Some(tool_calls) },
+                tool_calls: if tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(tool_calls)
+                },
                 annotations: None,
                 function_call: None,
                 audio: None,

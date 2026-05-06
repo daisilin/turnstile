@@ -94,7 +94,10 @@ impl Proxy {
         Ok(())
     }
 
-    fn __enter__<'py>(mut slf: PyRefMut<'py, Self>, py: Python<'py>) -> PyResult<PyRefMut<'py, Self>> {
+    fn __enter__<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        py: Python<'py>,
+    ) -> PyResult<PyRefMut<'py, Self>> {
         if slf.addr.is_none() {
             let this = &mut *slf;
             let handle = this

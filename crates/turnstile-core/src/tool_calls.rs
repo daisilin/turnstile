@@ -104,7 +104,8 @@ mod tests {
 
     #[test]
     fn single_tool_call() {
-        let text = "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>";
+        let text =
+            "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>";
         let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
         assert_eq!(parsed.content, None);
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
@@ -157,7 +158,10 @@ mod tests {
     fn tool_call_with_surrounding_text() {
         let text = "Let me call a tool.\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"q\": \"test\"}}\n</tool_call>\nDone.";
         let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, false);
-        assert_eq!(parsed.content, Some("Let me call a tool.\n\nDone.".to_string()));
+        assert_eq!(
+            parsed.content,
+            Some("Let me call a tool.\n\nDone.".to_string())
+        );
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();
         assert_eq!(tool_calls.len(), 1);

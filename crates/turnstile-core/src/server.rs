@@ -69,10 +69,7 @@ impl ServerHandle {
         self.local_addr
     }
 
-    pub fn training_sequences(
-        &self,
-        group_id: &str,
-    ) -> Vec<training::TrainingSequence> {
+    pub fn training_sequences(&self, group_id: &str) -> Vec<training::TrainingSequence> {
         let log = self
             .state
             .request_log

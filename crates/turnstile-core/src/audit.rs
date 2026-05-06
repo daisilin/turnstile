@@ -3,9 +3,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::sglang::{
-    AuditChatRequest, AuditChatResponse, TokenizeRequest, TokenizeResponse,
-};
+use crate::sglang::{AuditChatRequest, AuditChatResponse, TokenizeRequest, TokenizeResponse};
 
 pub(crate) struct AuditConfig {
     pub log_path: PathBuf,
@@ -158,8 +156,7 @@ async fn chat_completions_audit(input: &AuditInput) -> Result<AuditChatResponse,
 async fn append_log_entry(path: &Path, entry: &AuditLogEntry) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
 
-    let mut line = serde_json::to_string(entry)
-        .map_err(std::io::Error::other)?;
+    let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
     line.push('\n');
 
     let mut file = tokio::fs::OpenOptions::new()
@@ -191,8 +188,8 @@ async fn run_audit_inner(input: &AuditInput) -> Result<(), Box<dyn std::error::E
         chat_result,
     );
 
-    let has_discrepancy = entry.tokenizer_match == Some(false)
-        || entry.template_tokenizer_match == Some(false);
+    let has_discrepancy =
+        entry.tokenizer_match == Some(false) || entry.template_tokenizer_match == Some(false);
 
     if has_discrepancy {
         tracing::warn!(
@@ -220,9 +217,7 @@ async fn run_audit_inner(input: &AuditInput) -> Result<(), Box<dyn std::error::E
 
     append_log_entry(&input.config.log_path, &entry)
         .await
-        .map_err(|e| -> Box<dyn std::error::Error + Send> {
-            Box::new(e)
-        })?;
+        .map_err(|e| -> Box<dyn std::error::Error + Send> { Box::new(e) })?;
 
     Ok(())
 }
@@ -360,10 +355,7 @@ mod tests {
 
         assert!(entry.tokenizer_match.is_none());
         assert!(entry.sglang_tokenize_count.is_none());
-        assert_eq!(
-            entry.tokenize_error,
-            Some("connection refused".to_string())
-        );
+        assert_eq!(entry.tokenize_error, Some("connection refused".to_string()));
         assert_eq!(entry.template_tokenizer_match, Some(true));
     }
 

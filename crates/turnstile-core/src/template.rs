@@ -3,12 +3,9 @@ use minijinja::{Error, ErrorKind, Value};
 pub fn build_environment(template_str: String) -> minijinja::Environment<'static> {
     let mut env = minijinja::Environment::new();
     env.add_filter("tojson", python_tojson);
-    env.add_function(
-        "raise_exception",
-        |msg: String| -> Result<String, Error> {
-            Err(Error::new(ErrorKind::InvalidOperation, msg))
-        },
-    );
+    env.add_function("raise_exception", |msg: String| -> Result<String, Error> {
+        Err(Error::new(ErrorKind::InvalidOperation, msg))
+    });
     env.set_unknown_method_callback(|_state, value, method, args| match method {
         "startswith" => str_startswith(value, args),
         "endswith" => str_endswith(value, args),
@@ -36,14 +33,12 @@ fn require_str<'a>(value: &'a Value, method: &str) -> Result<&'a str, Error> {
 }
 
 fn require_str_arg<'a>(args: &'a [Value], method: &str) -> Result<&'a str, Error> {
-    args.first()
-        .and_then(|a| a.as_str())
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidOperation,
-                format!("{method} requires a string argument"),
-            )
-        })
+    args.first().and_then(|a| a.as_str()).ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidOperation,
+            format!("{method} requires a string argument"),
+        )
+    })
 }
 
 fn str_startswith(value: &Value, args: &[Value]) -> Result<Value, Error> {
@@ -93,7 +88,10 @@ fn python_tojson(value: Value, kwargs: minijinja::value::Kwargs) -> Result<Value
     struct PythonJsonFormatter;
 
     impl serde_json::ser::Formatter for PythonJsonFormatter {
-        fn begin_object_value<W: ?Sized + std::io::Write>(&mut self, w: &mut W) -> std::io::Result<()> {
+        fn begin_object_value<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+        ) -> std::io::Result<()> {
             w.write_all(b": ")
         }
         fn begin_array_value<W: ?Sized + std::io::Write>(
@@ -115,12 +113,9 @@ fn python_tojson(value: Value, kwargs: minijinja::value::Kwargs) -> Result<Value
     let mut buf = Vec::new();
     let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonJsonFormatter);
     serde::Serialize::serialize(&value, &mut ser).map_err(|e| {
-        Error::new(ErrorKind::InvalidOperation, "cannot serialize to JSON")
-            .with_source(e)
+        Error::new(ErrorKind::InvalidOperation, "cannot serialize to JSON").with_source(e)
     })?;
-    let s = String::from_utf8(buf).map_err(|e| {
-        Error::new(ErrorKind::InvalidOperation, "invalid UTF-8")
-            .with_source(e)
-    })?;
+    let s = String::from_utf8(buf)
+        .map_err(|e| Error::new(ErrorKind::InvalidOperation, "invalid UTF-8").with_source(e))?;
     Ok(Value::from_safe_string(s))
 }

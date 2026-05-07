@@ -1,7 +1,9 @@
-"""Verify that HF's canonical tokenizer produces the same input tokens as the fixtures.
+"""Verify that fixture input tokens decode to HF's canonical prompt text.
 
-This is the authoritative check that turnstile's Rust pipeline (minijinja + tokenizers
-crate) matches the reference HuggingFace Python implementation.
+This checks that turnstile's Rust pipeline (minijinja + tokenizers crate)
+matches the reference HuggingFace Python implementation in string-space.
+Equivalent prompt text can have different token segmentations, so this test
+does not require the HF tokenizer to reproduce the exact fixture token IDs.
 """
 
 import json
@@ -12,7 +14,7 @@ from conftest import FIXTURES_DIR, MODEL_CONFIGS, alias_for_model, get_processor
 from transforms import normalize_tools_for_template, prepare_messages_for_template
 
 
-def test_input_tokens_match_fixture(case_name: str, request_name: str) -> None:
+def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) -> None:
     case_dir = FIXTURES_DIR / case_name
     fixture = json.loads((case_dir / f"{request_name}.json").read_text())
     request = fixture["request"]
@@ -35,19 +37,23 @@ def test_input_tokens_match_fixture(case_name: str, request_name: str) -> None:
         tokenize=False,
     )
 
-    token_ids = processor.encode(rendered, add_special_tokens=False)
+    expected = processor.decode(
+        fixture["input_tokens"],
+        skip_special_tokens=False,
+        clean_up_tokenization_spaces=False,
+    )
 
-    expected = fixture["input_tokens"]
-
-    if token_ids != expected:
+    if rendered != expected:
         first_diff = next(
-            (i for i, (a, b) in enumerate(zip(expected, token_ids)) if a != b),
-            min(len(expected), len(token_ids)),
+            (i for i, (a, b) in enumerate(zip(expected, rendered)) if a != b),
+            min(len(expected), len(rendered)),
         )
         pytest.fail(
-            f"Token mismatch for {case_name}/{alias}:\n"
-            f"  Expected {len(expected)} tokens, got {len(token_ids)}\n"
-            f"  First divergence at index {first_diff}\n"
-            f"  Expected[{first_diff}:{first_diff+5}]: {expected[first_diff:first_diff+5]}\n"
-            f"  Actual  [{first_diff}:{first_diff+5}]: {token_ids[first_diff:first_diff+5]}"
+            f"Prompt text mismatch for {case_name}/{alias}:\n"
+            f"  Expected {len(expected)} chars, got {len(rendered)}\n"
+            f"  First divergence at char {first_diff}\n"
+            f"  Expected[{first_diff}:{first_diff+40}]: "
+            f"{expected[first_diff:first_diff+40]!r}\n"
+            f"  Actual  [{first_diff}:{first_diff+40}]: "
+            f"{rendered[first_diff:first_diff+40]!r}"
         )

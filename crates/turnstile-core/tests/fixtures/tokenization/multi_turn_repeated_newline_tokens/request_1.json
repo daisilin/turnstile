@@ -1,0 +1,98 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Name one primary color."
+      }
+    ],
+    "max_tokens": 16,
+    "temperature": 0.0
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    675,
+    825,
+    6028,
+    1894,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "output_tokens": [
+    6033,
+    374,
+    825,
+    198,
+    198,
+    198,
+    198,
+    198,
+    6028,
+    1894,
+    13,
+    151645
+  ],
+  "output_logprobs": [
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1,
+    -0.1
+  ],
+  "response": {
+    "id": "turnstile-fixture-multi_turn_repeated_newline_tokens-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "Red is one\n\n\n\n\n primary color.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 34,
+      "completion_tokens": 12,
+      "total_tokens": 46
+    }
+  }
+}

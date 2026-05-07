@@ -10,11 +10,20 @@ jobs:
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v5
-      - run: |
+      - name: Build manylinux wheel
+        run: |
           HASH="${GITHUB_SHA:0:7}"
           sed -i "s/^version = \".*\"/version = \"0.1.0+${HASH}\"/" bindings/python/pyproject.toml
           docker build -f bindings/python/Dockerfile --target wheel --output type=local,dest=wheels .
-      - run: |
+          shopt -s nullglob
+          wheels=(wheels/*manylinux_2_28_x86_64.whl)
+          if (( ${#wheels[@]} == 0 )); then
+            echo "expected a manylinux_2_28_x86_64 wheel" >&2
+            ls -l wheels >&2
+            exit 1
+          fi
+      - name: Publish to CodeArtifact PyPI
+        run: |
           DOMAIN=turnstile
           REPO=python
           REGION=us-east-1

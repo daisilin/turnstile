@@ -55,6 +55,27 @@
       }
     ]
   },
+  "response": {
+    "id": "turnstile-fixture-tool_call_roundtrip-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "That's great to hear! Do you have any other questions about the weather?",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 224,
+      "completion_tokens": 17,
+      "total_tokens": 241
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -318,26 +339,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-tool_call_roundtrip-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "That's great to hear! Do you have any other questions about the weather?",
-          "role": "assistant"
-        },
-        "finish_reason": "stop"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen2.5-0.5B-Instruct",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 224,
-      "completion_tokens": 17,
-      "total_tokens": 241
-    }
-  }
+  ]
 }

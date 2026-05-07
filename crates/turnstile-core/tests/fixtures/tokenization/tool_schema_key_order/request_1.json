@@ -32,6 +32,36 @@
       }
     ]
   },
+  "response": {
+    "id": "turnstile-fixture-tool_schema_key_order-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "tool_calls": [
+            {
+              "type": "function",
+              "id": "call_00000000000000000000000000000000",
+              "function": {
+                "name": "add",
+                "arguments": "{\"a\":1,\"b\":2}"
+              }
+            }
+          ],
+          "role": "assistant"
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 182,
+      "completion_tokens": 25,
+      "total_tokens": 207
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -269,35 +299,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-tool_schema_key_order-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "tool_calls": [
-            {
-              "type": "function",
-              "id": "call_00000000000000000000000000000000",
-              "function": {
-                "name": "add",
-                "arguments": "{\"a\":1,\"b\":2}"
-              }
-            }
-          ],
-          "role": "assistant"
-        },
-        "finish_reason": "tool_calls"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen2.5-0.5B-Instruct",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 182,
-      "completion_tokens": 25,
-      "total_tokens": 207
-    }
-  }
+  ]
 }

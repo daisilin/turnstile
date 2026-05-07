@@ -580,10 +580,10 @@ mod tests {
     #[derive(serde::Deserialize, serde::Serialize)]
     struct RequestFixture {
         request: serde_json::Value,
+        response: serde_json::Value,
         input_tokens: Vec<u32>,
         output_tokens: Vec<u32>,
         output_logprobs: Vec<f64>,
-        response: serde_json::Value,
     }
 
     struct LoadedRequestFixture {

@@ -10,6 +10,27 @@
     "max_tokens": 16,
     "temperature": 0.0
   },
+  "response": {
+    "id": "turnstile-fixture-multi_turn_repeated_newline_tokens-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "Red is one\n\n\n\n\n primary color.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 34,
+      "completion_tokens": 12,
+      "total_tokens": 46
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -73,26 +94,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-multi_turn_repeated_newline_tokens-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "Red is one\n\n\n\n\n primary color.",
-          "role": "assistant"
-        },
-        "finish_reason": "stop"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen2.5-0.5B-Instruct",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 34,
-      "completion_tokens": 12,
-      "total_tokens": 46
-    }
-  }
+  ]
 }

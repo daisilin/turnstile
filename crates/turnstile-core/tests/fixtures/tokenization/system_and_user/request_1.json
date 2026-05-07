@@ -12,6 +12,27 @@
       }
     ]
   },
+  "response": {
+    "id": "turnstile-fixture-system_and_user-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "2+2 is equal to 4.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 26,
+      "completion_tokens": 10,
+      "total_tokens": 36
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -63,26 +84,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-system_and_user-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "2+2 is equal to 4.",
-          "role": "assistant"
-        },
-        "finish_reason": "stop"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen2.5-0.5B-Instruct",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 26,
-      "completion_tokens": 10,
-      "total_tokens": 36
-    }
-  }
+  ]
 }

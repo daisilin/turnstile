@@ -20,10 +20,10 @@ recorded training output.
 ```
 {
   "request": { "...OpenAI chat completion request..." },
+  "response": { "...expected Turnstile chat completion response..." },
   "input_tokens": [1, 2, 3],
   "output_tokens": [4, 5],
-  "output_logprobs": [-0.1, -0.2],
-  "response": { "...expected Turnstile chat completion response..." }
+  "output_logprobs": [-0.1, -0.2]
 }
 ```
 

@@ -32,10 +32,10 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
 #[derive(Deserialize, Serialize)]
 pub struct RequestFixture {
     pub request: serde_json::Value,
+    pub response: serde_json::Value,
     pub input_tokens: Vec<u32>,
     pub output_tokens: Vec<u32>,
     pub output_logprobs: Vec<f64>,
-    pub response: serde_json::Value,
 }
 
 struct NoopBackend;

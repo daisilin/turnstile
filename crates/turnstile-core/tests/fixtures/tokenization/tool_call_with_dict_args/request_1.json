@@ -55,6 +55,27 @@
       }
     ]
   },
+  "response": {
+    "id": "turnstile-fixture-tool_call_with_dict_args-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "The weather in San Francisco is 18 degrees Celsius with foggy conditions.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 254,
+      "completion_tokens": 17,
+      "total_tokens": 271
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -348,26 +369,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-tool_call_with_dict_args-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "The weather in San Francisco is 18 degrees Celsius with foggy conditions.",
-          "role": "assistant"
-        },
-        "finish_reason": "stop"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen2.5-0.5B-Instruct",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 254,
-      "completion_tokens": 17,
-      "total_tokens": 271
-    }
-  }
+  ]
 }

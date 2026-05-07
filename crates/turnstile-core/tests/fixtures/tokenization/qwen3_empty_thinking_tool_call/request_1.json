@@ -32,6 +32,37 @@
       }
     ]
   },
+  "response": {
+    "id": "turnstile-fixture-qwen3_empty_thinking_tool_call-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "<think>\n</think>",
+          "tool_calls": [
+            {
+              "type": "function",
+              "id": "call_00000000000000000000000000000000",
+              "function": {
+                "name": "add",
+                "arguments": "{\"a\":1,\"b\":2}"
+              }
+            }
+          ],
+          "role": "assistant"
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-0.6B",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 166,
+      "completion_tokens": 29,
+      "total_tokens": 195
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -261,36 +292,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-qwen3_empty_thinking_tool_call-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "<think>\n</think>",
-          "tool_calls": [
-            {
-              "type": "function",
-              "id": "call_00000000000000000000000000000000",
-              "function": {
-                "name": "add",
-                "arguments": "{\"a\":1,\"b\":2}"
-              }
-            }
-          ],
-          "role": "assistant"
-        },
-        "finish_reason": "tool_calls"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen3-0.6B",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 166,
-      "completion_tokens": 29,
-      "total_tokens": 195
-    }
-  }
+  ]
 }

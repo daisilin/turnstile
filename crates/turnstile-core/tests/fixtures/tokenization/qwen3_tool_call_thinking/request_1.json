@@ -27,7 +27,7 @@
       {
         "role": "tool",
         "tool_call_id": "call_1",
-        "content": "72\u00b0F and sunny"
+        "content": "72°F and sunny"
       },
       {
         "role": "user",
@@ -55,6 +55,37 @@
         }
       }
     ]
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_tool_call_thinking-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "<think>\nOkay, the user just asked about the weather in NYC after previously asking about SF. I need to check if there's a function available for that. The tools provided include the get_weather function, which requires a location parameter. Since the user is now asking about New York City, I should call the same function again with \"New York City\" as the location. I'll make sure to format the tool call correctly in JSON within the specified XML tags.\n</think>",
+          "tool_calls": [
+            {
+              "type": "function",
+              "id": "call_00000000000000000000000000000000",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"location\":\"New York City\"}"
+              }
+            }
+          ],
+          "role": "assistant"
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-0.6B",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 229,
+      "completion_tokens": 117,
+      "total_tokens": 346
+    }
   },
   "input_tokens": [
     151644,
@@ -524,36 +555,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-qwen3_tool_call_thinking-1",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "<think>\nOkay, the user just asked about the weather in NYC after previously asking about SF. I need to check if there's a function available for that. The tools provided include the get_weather function, which requires a location parameter. Since the user is now asking about New York City, I should call the same function again with \"New York City\" as the location. I'll make sure to format the tool call correctly in JSON within the specified XML tags.\n</think>",
-          "tool_calls": [
-            {
-              "type": "function",
-              "id": "call_00000000000000000000000000000000",
-              "function": {
-                "name": "get_weather",
-                "arguments": "{\"location\":\"New York City\"}"
-              }
-            }
-          ],
-          "role": "assistant"
-        },
-        "finish_reason": "tool_calls"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen3-0.6B",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 229,
-      "completion_tokens": 117,
-      "total_tokens": 346
-    }
-  }
+  ]
 }

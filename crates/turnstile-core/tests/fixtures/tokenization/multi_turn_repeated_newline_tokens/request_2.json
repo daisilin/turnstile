@@ -18,6 +18,27 @@
     "max_tokens": 16,
     "temperature": 0.0
   },
+  "response": {
+    "id": "turnstile-fixture-multi_turn_repeated_newline_tokens-2",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "Blue is another primary color.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 59,
+      "completion_tokens": 7,
+      "total_tokens": 66
+    }
+  },
   "input_tokens": [
     151644,
     8948,
@@ -96,26 +117,5 @@
     -0.1,
     -0.1,
     -0.1
-  ],
-  "response": {
-    "id": "turnstile-fixture-multi_turn_repeated_newline_tokens-2",
-    "choices": [
-      {
-        "index": 0,
-        "message": {
-          "content": "Blue is another primary color.",
-          "role": "assistant"
-        },
-        "finish_reason": "stop"
-      }
-    ],
-    "created": 1700000000,
-    "model": "Qwen/Qwen2.5-0.5B-Instruct",
-    "object": "chat.completion",
-    "usage": {
-      "prompt_tokens": 59,
-      "completion_tokens": 7,
-      "total_tokens": 66
-    }
-  }
+  ]
 }

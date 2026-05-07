@@ -18,6 +18,11 @@ class TrainingSequence:
         """Per-token mask: True for model-generated (trainable) tokens, False for input."""
         ...
 
+    @property
+    def routed_experts(self) -> str | None:
+        """Base64-encoded SGLang MoE routing payload, when R3 capture is enabled."""
+        ...
+
 class Proxy:
     """An embedded turnstile proxy that captures LLM rollout data for RL training.
 
@@ -37,6 +42,7 @@ class Proxy:
         backend_url: str,
         model: str,
         listen_addr: str | None = None,
+        return_routed_experts: bool = False,
     ) -> None:
         """Create a new proxy instance. Loads the tokenizer but does not start serving.
 
@@ -46,6 +52,7 @@ class Proxy:
                 local path to a model directory containing ``tokenizer.json``
                 and ``tokenizer_config.json``.
             listen_addr: Bind address (default ``127.0.0.1:0`` for a random port).
+            return_routed_experts: Ask SGLang for MoE routing replay data.
         """
         ...
 

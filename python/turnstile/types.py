@@ -7,6 +7,7 @@ class TrainingSequence(BaseModel):
     tokens: list[int]
     logprobs: list[float]
     mask: list[bool]
+    routed_experts: str | None = None
 
 
 class TrainingSequencesResponse(BaseModel):

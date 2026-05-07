@@ -11,7 +11,9 @@ use turnstile_core::{
 struct MockBackend {
     tokenizer: Arc<tokenizers::Tokenizer>,
     responses: Mutex<VecDeque<String>>,
+    routed_experts: Mutex<VecDeque<Option<String>>>,
     requests: Mutex<Vec<Vec<u32>>>,
+    return_routed_experts_requests: Mutex<Vec<bool>>,
     default_response: String,
 }
 
@@ -20,13 +22,22 @@ impl MockBackend {
         Self {
             tokenizer,
             responses: Mutex::new(VecDeque::new()),
+            routed_experts: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Vec::new()),
+            return_routed_experts_requests: Mutex::new(Vec::new()),
             default_response: default_response.to_string(),
         }
     }
 
     fn enqueue_response(&self, text: &str) {
         self.responses.lock().unwrap().push_back(text.to_string());
+    }
+
+    fn enqueue_routed_experts(&self, routed_experts: Option<&str>) {
+        self.routed_experts
+            .lock()
+            .unwrap()
+            .push_back(routed_experts.map(str::to_string));
     }
 
     fn encode(&self, text: &str) -> Vec<u32> {
@@ -40,6 +51,10 @@ impl MockBackend {
     fn requests(&self) -> Vec<Vec<u32>> {
         self.requests.lock().unwrap().clone()
     }
+
+    fn return_routed_experts_requests(&self) -> Vec<bool> {
+        self.return_routed_experts_requests.lock().unwrap().clone()
+    }
 }
 
 impl Backend for MockBackend {
@@ -49,6 +64,10 @@ impl Backend for MockBackend {
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push(req.input_ids.clone());
+            self.return_routed_experts_requests
+                .lock()
+                .unwrap()
+                .push(req.return_routed_experts);
 
             let text = self
                 .responses
@@ -60,11 +79,13 @@ impl Backend for MockBackend {
             let output_ids = self.encode(text.as_str());
             let logprobs: Vec<(f64, u32, Option<serde_json::Value>)> =
                 output_ids.iter().map(|&id| (-0.1, id, None)).collect();
+            let routed_experts = self.routed_experts.lock().unwrap().pop_front().flatten();
 
             Ok(GenerateResponse {
                 output_ids,
                 meta_info: MetaInfo {
                     output_token_logprobs: logprobs,
+                    routed_experts,
                 },
             })
         })
@@ -83,10 +104,18 @@ fn create_mock_backend() -> Arc<MockBackend> {
 }
 
 async fn start_server(backend: Arc<MockBackend>) -> (ServerHandle, String) {
+    start_server_with_routing(backend, false).await
+}
+
+async fn start_server_with_routing(
+    backend: Arc<MockBackend>,
+    return_routed_experts: bool,
+) -> (ServerHandle, String) {
     let config = ServerConfig {
         backend_url: "http://unused:0".to_string(),
         model: MODEL.to_string(),
         listen_addr: "127.0.0.1:0".to_string(),
+        return_routed_experts,
     };
     let mut handle = ServerHandle::with_backend(config, backend);
     let addr = handle.start().await;
@@ -169,6 +198,61 @@ async fn chat_completion() {
     let data2: serde_json::Value = resp2.json().await.expect("invalid response json");
     let id2 = data2["id"].as_str().expect("id should be a string");
     assert_ne!(id, id2, "two responses should have different ids");
+}
+
+#[tokio::test]
+async fn routed_experts_disabled_by_default() {
+    let backend = create_mock_backend();
+    let (_handle, base_url) = start_server(backend.clone()).await;
+
+    let url = format!("{base_url}/group/routing_default/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "max_tokens": 4
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("server not reachable");
+    assert_eq!(resp.status(), 200);
+
+    assert_eq!(backend.return_routed_experts_requests(), vec![false]);
+}
+
+#[tokio::test]
+async fn training_sequences_include_routed_experts_when_enabled() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("hello");
+    backend.enqueue_routed_experts(Some("AQAAAAIAAAA="));
+    let (_handle, base_url) = start_server_with_routing(backend.clone(), true).await;
+
+    let completion_url = format!("{base_url}/group/routing_enabled/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "max_tokens": 4
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&completion_url)
+        .json(&body)
+        .send()
+        .await
+        .expect("server not reachable");
+    assert_eq!(resp.status(), 200);
+    assert_eq!(backend.return_routed_experts_requests(), vec![true]);
+
+    let sequences_url = format!("{base_url}/group/routing_enabled/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    assert_eq!(data["sequences"][0]["routed_experts"], "AQAAAAIAAAA=");
 }
 
 #[tokio::test]

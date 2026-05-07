@@ -5,6 +5,7 @@ from transformers import AutoProcessor
 
 MODEL_CONFIGS: dict[str, str] = {
     "qwen2_5_0_5b_instruct": "Qwen/Qwen2.5-0.5B-Instruct",
+    "qwen1_5_moe_a2_7b_chat": "Qwen/Qwen1.5-MoE-A2.7B-Chat",
     "qwen3_0_6b": "Qwen/Qwen3-0.6B",
 }
 

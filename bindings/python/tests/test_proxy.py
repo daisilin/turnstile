@@ -70,3 +70,14 @@ def test_random_port():
     port = int(p.addr.split(":")[1])
     assert port > 0
     p.stop()
+
+
+def test_return_routed_experts_constructor_arg():
+    p = turnstile.Proxy(
+        backend_url="http://localhost:99999",
+        model=MODEL,
+        return_routed_experts=True,
+    )
+    p.start()
+    assert p.addr is not None
+    p.stop()

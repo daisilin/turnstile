@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use crate::{AppState, backend, load_model, router, training};
+use crate::{AppState, backend, load_model_with_options, router, training};
 
 pub struct ServerConfig {
     pub backend_url: String,
     pub model: String,
     pub listen_addr: String,
+    pub return_routed_experts: bool,
 }
 
 pub struct ServerHandle {
@@ -29,7 +30,7 @@ impl ServerHandle {
     }
 
     pub fn with_backend(config: ServerConfig, backend: Arc<dyn backend::Backend>) -> Self {
-        let state = load_model(&config.model, backend);
+        let state = load_model_with_options(&config.model, backend, config.return_routed_experts);
         Self {
             state,
             listen_addr: config.listen_addr,

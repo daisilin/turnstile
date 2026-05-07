@@ -1,0 +1,6 @@
+<|im_start|>system
+You are a helpful assistant.<|im_end|>
+<|im_start|>user
+Reply with exactly one word: red, blue, or green.<|im_end|>
+<|im_start|>assistant
+Red.<|im_end|>

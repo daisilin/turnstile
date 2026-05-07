@@ -1,7 +1,7 @@
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde::Serialize;
 
-use crate::conversation::{ConversationSegment, ConversationStore};
+use crate::conversation::{Conversation, ConversationSegment, ConversationStore};
 use crate::{AppState, GroupId};
 
 /// A contiguous training sequence spanning one stored conversation.
@@ -10,6 +10,8 @@ pub struct TrainingSequence {
     pub tokens: Vec<u32>,
     pub logprobs: Vec<f64>,
     pub mask: Vec<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routed_experts: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -17,7 +19,15 @@ pub struct TrainingSequencesResponse {
     pub sequences: Vec<TrainingSequence>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> TrainingSequence {
+    build_training_sequence_with_routed_experts(segments, None)
+}
+
+fn build_training_sequence_with_routed_experts(
+    segments: &[ConversationSegment],
+    routed_experts: Option<&str>,
+) -> TrainingSequence {
     let token_len: usize = segments
         .iter()
         .map(|segment| match segment {
@@ -60,7 +70,15 @@ pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> Train
         tokens,
         logprobs,
         mask,
+        routed_experts: routed_experts.map(str::to_string),
     }
+}
+
+fn build_training_sequence_for_conversation(conversation: &Conversation) -> TrainingSequence {
+    build_training_sequence_with_routed_experts(
+        &conversation.segments,
+        conversation.routed_experts.as_deref(),
+    )
 }
 
 pub(crate) fn sequences_for_group(
@@ -71,7 +89,7 @@ pub(crate) fn sequences_for_group(
         .conversations()
         .iter()
         .filter(|conversation| conversation.group_id == group_id)
-        .map(|conversation| build_training_sequence(&conversation.segments))
+        .map(build_training_sequence_for_conversation)
         .collect()
 }
 
@@ -109,7 +127,9 @@ pub(crate) async fn delete_training_sequences(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::{CanonicalChatMessages, ConversationStore};
+    use crate::conversation::{
+        CanonicalChatMessages, CompletedConversationTurn, ConversationMetadata, ConversationStore,
+    };
     use crate::output::ToolCallFormat;
 
     #[test]
@@ -270,6 +290,70 @@ mod tests {
             seqs[0].logprobs,
             vec![0.0, 0.0, 0.0, -0.4, -0.5, 0.0, 0.0, -0.8, -0.9]
         );
+    }
+
+    #[test]
+    fn training_sequence_exposes_conversation_routed_experts() {
+        let mut store = ConversationStore::default();
+        store.start_conversation(
+            ConversationMetadata {
+                group_id: "a".into(),
+                model: "test".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: CanonicalChatMessages::default(),
+                input_tokens: vec![1, 2],
+                output_messages: CanonicalChatMessages::default(),
+                output_tokens: vec![3],
+                logprobs: vec![-0.3],
+                routed_experts: Some("first-routing".into()),
+                timestamp: 0,
+            },
+        );
+
+        let seqs = sequences_for_group(&store, "a");
+        assert_eq!(seqs.len(), 1);
+        assert_eq!(seqs[0].routed_experts.as_deref(), Some("first-routing"));
+    }
+
+    #[test]
+    fn appended_turn_routed_experts_overwrite_previous_value() {
+        let mut store = ConversationStore::default();
+        let id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "a".into(),
+                model: "test".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: CanonicalChatMessages::default(),
+                input_tokens: vec![1, 2],
+                output_messages: CanonicalChatMessages::default(),
+                output_tokens: vec![3],
+                logprobs: vec![-0.3],
+                routed_experts: Some("first-routing".into()),
+                timestamp: 0,
+            },
+        );
+        assert!(store.append_turn(
+            id,
+            CompletedConversationTurn {
+                input_messages: CanonicalChatMessages::default(),
+                input_tokens: vec![4],
+                output_messages: CanonicalChatMessages::default(),
+                output_tokens: vec![5],
+                logprobs: vec![-0.5],
+                routed_experts: Some("latest-routing".into()),
+                timestamp: 1,
+            },
+        ));
+
+        let seqs = sequences_for_group(&store, "a");
+        assert_eq!(seqs.len(), 1);
+        assert_eq!(seqs[0].routed_experts.as_deref(), Some("latest-routing"));
     }
 
     #[test]

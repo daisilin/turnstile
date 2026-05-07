@@ -64,6 +64,7 @@ pub(crate) struct Conversation {
     pub(crate) model: String,
     pub(crate) tools: Option<Value>,
     pub(crate) tool_call_format: ToolCallFormat,
+    pub(crate) routed_experts: Option<String>,
     pub(crate) created_at: u64,
     pub(crate) updated_at: u64,
     pub(crate) segments: Vec<ConversationSegment>,
@@ -155,6 +156,7 @@ pub(crate) struct CompletedConversationTurn {
     pub(crate) output_messages: CanonicalChatMessages,
     pub(crate) output_tokens: Vec<u32>,
     pub(crate) logprobs: Vec<f64>,
+    pub(crate) routed_experts: Option<String>,
     pub(crate) timestamp: u64,
 }
 
@@ -211,6 +213,15 @@ impl ConversationStore {
     ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        let CompletedConversationTurn {
+            input_messages,
+            input_tokens,
+            output_messages,
+            output_tokens,
+            logprobs,
+            routed_experts,
+            timestamp,
+        } = turn;
 
         self.conversations.push(Conversation {
             id,
@@ -218,17 +229,18 @@ impl ConversationStore {
             model: metadata.model,
             tools: metadata.tools,
             tool_call_format: metadata.tool_call_format,
-            created_at: turn.timestamp,
-            updated_at: turn.timestamp,
+            routed_experts,
+            created_at: timestamp,
+            updated_at: timestamp,
             segments: vec![
                 ConversationSegment::Input {
-                    messages: turn.input_messages,
-                    tokens: turn.input_tokens,
+                    messages: input_messages,
+                    tokens: input_tokens,
                 },
                 ConversationSegment::Output {
-                    messages: turn.output_messages,
-                    tokens: turn.output_tokens,
-                    logprobs: turn.logprobs,
+                    messages: output_messages,
+                    tokens: output_tokens,
+                    logprobs,
                 },
             ],
         });
@@ -248,16 +260,26 @@ impl ConversationStore {
         else {
             return false;
         };
+        let CompletedConversationTurn {
+            input_messages,
+            input_tokens,
+            output_messages,
+            output_tokens,
+            logprobs,
+            routed_experts,
+            timestamp,
+        } = turn;
 
-        conversation.updated_at = turn.timestamp;
+        conversation.updated_at = timestamp;
+        conversation.routed_experts = routed_experts;
         conversation.segments.push(ConversationSegment::Input {
-            messages: turn.input_messages,
-            tokens: turn.input_tokens,
+            messages: input_messages,
+            tokens: input_tokens,
         });
         conversation.segments.push(ConversationSegment::Output {
-            messages: turn.output_messages,
-            tokens: turn.output_tokens,
-            logprobs: turn.logprobs,
+            messages: output_messages,
+            tokens: output_tokens,
+            logprobs,
         });
         true
     }
@@ -290,6 +312,7 @@ impl ConversationStore {
                 output_messages: output_messages.into(),
                 output_tokens,
                 logprobs,
+                routed_experts: None,
                 timestamp,
             },
         )
@@ -315,6 +338,7 @@ impl ConversationStore {
                 output_messages: output_messages.into(),
                 output_tokens,
                 logprobs,
+                routed_experts: None,
                 timestamp,
             },
         )

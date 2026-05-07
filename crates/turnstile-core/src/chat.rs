@@ -179,6 +179,7 @@ struct BackendResult {
     input_ids: Vec<u32>,
     output_ids: Vec<u32>,
     logprobs: Vec<f64>,
+    routed_experts: Option<String>,
     rendered_prompt: String,
     pending_turn: PendingConversationTurn,
 }
@@ -480,6 +481,7 @@ async fn call_backend(
             presence_penalty: req.presence_penalty.map(|v| v as f64),
         },
         return_logprob: true,
+        return_routed_experts: state.return_routed_experts,
     };
 
     let backend_start = std::time::Instant::now();
@@ -490,6 +492,7 @@ async fn call_backend(
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);
 
     let output_ids = gen_data.output_ids;
+    let routed_experts = gen_data.meta_info.routed_experts;
     let logprobs: Vec<f64> = gen_data
         .meta_info
         .output_token_logprobs
@@ -517,6 +520,7 @@ async fn call_backend(
         input_ids,
         output_ids,
         logprobs,
+        routed_experts,
         rendered_prompt,
         pending_turn,
     })
@@ -573,6 +577,7 @@ fn record_conversation_turn(
             output_messages: output_messages.clone(),
             output_tokens: result.output_ids.clone(),
             logprobs: result.logprobs.clone(),
+            routed_experts: result.routed_experts.clone(),
             timestamp,
         };
 

@@ -24,10 +24,20 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
         hf_id: "Qwen/Qwen2.5-0.5B-Instruct",
     },
     FixtureModelConfig {
+        alias: "qwen1_5_moe_a2_7b_chat",
+        hf_id: "Qwen/Qwen1.5-MoE-A2.7B-Chat",
+    },
+    FixtureModelConfig {
         alias: "qwen3_0_6b",
         hf_id: "Qwen/Qwen3-0.6B",
     },
 ];
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FixtureSettings {
+    pub return_routed_experts: bool,
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct RequestFixture {
@@ -36,6 +46,8 @@ pub struct RequestFixture {
     pub input_tokens: Vec<u32>,
     pub output_tokens: Vec<u32>,
     pub output_logprobs: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed_experts: Option<String>,
 }
 
 struct NoopBackend;
@@ -59,6 +71,19 @@ fn noop_backend() -> Arc<dyn backend::Backend> {
 
 pub fn fixtures_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
+}
+
+pub fn load_fixture_settings(case_dir: &std::path::Path) -> FixtureSettings {
+    let path = case_dir.join("settings.json");
+    if !path.exists() {
+        return FixtureSettings::default();
+    }
+
+    serde_json::from_str(
+        &std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("reading fixture settings {}: {e}", path.display())),
+    )
+    .unwrap_or_else(|e| panic!("parsing fixture settings {}: {e}", path.display()))
 }
 
 pub fn response_id(case: &str, number: usize) -> String {
@@ -93,6 +118,7 @@ pub fn decode_tokens(
 pub fn generate_request_for_chat(
     req: &CreateChatCompletionRequest,
     input_tokens: Vec<u32>,
+    settings: FixtureSettings,
 ) -> GenerateRequest {
     let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
     let stop = req.stop.clone().map(|s| match s {
@@ -111,6 +137,7 @@ pub fn generate_request_for_chat(
             presence_penalty: req.presence_penalty.map(|v| v as f64),
         },
         return_logprob: true,
+        return_routed_experts: settings.return_routed_experts,
     }
 }
 
@@ -153,6 +180,7 @@ fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence 
         tokens,
         logprobs,
         mask,
+        routed_experts: fixture.routed_experts.clone(),
     }
 }
 
@@ -180,6 +208,7 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
             previous
                 .mask
                 .extend(std::iter::repeat_n(true, fixture.output_tokens.len()));
+            previous.routed_experts = fixture.routed_experts.clone();
         } else {
             sequences.push(sequence_for_fixture(fixture));
         }

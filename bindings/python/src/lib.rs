@@ -10,16 +10,19 @@ pub struct TrainingSequence {
     pub logprobs: Vec<f64>,
     #[pyo3(get)]
     pub mask: Vec<bool>,
+    #[pyo3(get)]
+    pub routed_experts: Option<String>,
 }
 
 #[pymethods]
 impl TrainingSequence {
     fn __repr__(&self) -> String {
         format!(
-            "TrainingSequence(tokens={}, logprobs={}, mask={})",
+            "TrainingSequence(tokens={}, logprobs={}, mask={}, routed_experts={})",
             format_vec_short(&self.tokens),
             format_vec_short(&self.logprobs),
             format_vec_short(&self.mask),
+            format_option_str_short(&self.routed_experts),
         )
     }
 }
@@ -37,6 +40,17 @@ fn format_vec_short<T: std::fmt::Debug>(v: &[T]) -> String {
             v[v.len() - 2],
             v[v.len() - 1],
         )
+    }
+}
+
+fn format_option_str_short(v: &Option<String>) -> String {
+    match v {
+        Some(s) if s.len() <= 32 => format!("Some({s:?})"),
+        Some(s) => {
+            let prefix: String = s.chars().take(32).collect();
+            format!("Some({prefix:?}... len={})", s.len())
+        }
+        None => "None".to_string(),
     }
 }
 

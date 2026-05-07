@@ -1,7 +1,7 @@
 use async_openai::types::chat::CreateChatCompletionRequest;
 use turnstile_core::fixture_support::{
     RequestFixture, decode_tokens, expected_response, fixtures_dir, generate_request_for_chat,
-    model_config_for_model, render_prompt_and_tokens, training_json,
+    load_fixture_settings, model_config_for_model, render_prompt_and_tokens, training_json,
 };
 use turnstile_core::sglang::GenerateResponse;
 
@@ -60,6 +60,7 @@ async fn main() {
         if only_case.as_deref().is_some_and(|wanted| wanted != case) {
             continue;
         }
+        let settings = load_fixture_settings(&case_dir);
 
         let paths = request_fixture_paths(&case_dir);
         validate_request_sequence(&case, &paths);
@@ -118,7 +119,7 @@ async fn main() {
                 "[{case}/{name}] local tokenizer and sglang /tokenize disagree"
             );
 
-            let generate_req = generate_request_for_chat(&req, input_tokens.clone());
+            let generate_req = generate_request_for_chat(&req, input_tokens.clone(), settings);
             let generate_resp = client
                 .post(format!("{backend_url}/generate"))
                 .json(&generate_req)
@@ -156,6 +157,16 @@ async fn main() {
             fixture.input_tokens = input_tokens;
             fixture.output_tokens = generate_body.output_ids;
             fixture.output_logprobs = output_logprobs;
+            fixture.routed_experts = generate_body.meta_info.routed_experts;
+            if settings.return_routed_experts {
+                assert!(
+                    fixture
+                        .routed_experts
+                        .as_ref()
+                        .is_some_and(|s| !s.is_empty()),
+                    "[{case}/{name}] expected non-empty routed_experts because settings.json enables return_routed_experts"
+                );
+            }
             fixture.response = expected_response(
                 &case,
                 number,

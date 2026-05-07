@@ -1,10 +1,16 @@
 use serde::{Deserialize, Serialize};
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Serialize)]
 pub struct GenerateRequest {
     pub input_ids: Vec<u32>,
     pub sampling_params: SamplingParams,
     pub return_logprob: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub return_routed_experts: bool,
 }
 
 #[derive(Serialize)]
@@ -46,6 +52,67 @@ mod tests {
         assert!(json.get("top_p").is_none());
         assert!(json.get("frequency_penalty").is_none());
     }
+
+    #[test]
+    fn generate_request_omits_routing_when_disabled() {
+        let req = GenerateRequest {
+            input_ids: vec![1, 2, 3],
+            sampling_params: SamplingParams {
+                max_new_tokens: 4,
+                temperature: None,
+                top_p: None,
+                stop: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            },
+            return_logprob: true,
+            return_routed_experts: false,
+        };
+        let json = serde_json::to_value(&req).unwrap();
+
+        assert!(json.get("return_routed_experts").is_none());
+    }
+
+    #[test]
+    fn generate_request_includes_routing_when_enabled() {
+        let req = GenerateRequest {
+            input_ids: vec![1, 2, 3],
+            sampling_params: SamplingParams {
+                max_new_tokens: 4,
+                temperature: None,
+                top_p: None,
+                stop: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            },
+            return_logprob: true,
+            return_routed_experts: true,
+        };
+        let json = serde_json::to_value(&req).unwrap();
+
+        assert_eq!(json["return_routed_experts"], true);
+    }
+
+    #[test]
+    fn meta_info_deserializes_missing_routed_experts() {
+        let json = serde_json::json!({
+            "output_token_logprobs": [[-0.1, 123, null]]
+        });
+        let meta: MetaInfo = serde_json::from_value(json).unwrap();
+
+        assert_eq!(meta.routed_experts, None);
+    }
+
+    #[test]
+    fn meta_info_deserializes_routed_experts() {
+        let json = serde_json::json!({
+            "output_token_logprobs": [[-0.1, 123, null]],
+            "routed_experts": "AQAAAAIAAAA="
+        });
+        let meta: MetaInfo = serde_json::from_value(json).unwrap();
+
+        assert_eq!(meta.routed_experts.as_deref(), Some("AQAAAAIAAAA="));
+    }
 }
 
 #[derive(Deserialize)]
@@ -59,4 +126,6 @@ pub struct MetaInfo {
     // Per-token (logprob, token_id, token_text) tuples.
     // https://github.com/sgl-project/sglang/blob/v0.5.10.post1/python/sglang/srt/managers/tokenizer_manager.py#L1862-L1880
     pub output_token_logprobs: Vec<(f64, u32, Option<serde_json::Value>)>,
+    #[serde(default)]
+    pub routed_experts: Option<String>,
 }

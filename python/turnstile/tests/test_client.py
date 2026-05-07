@@ -41,6 +41,7 @@ class TestGetTrainingSequences:
                             "tokens": [10, 20, 30, 40, 50],
                             "logprobs": [-0.5, -1.2, -0.3],
                             "mask": [False, False, True, True, True],
+                            "routed_experts": "AQAAAAIAAAA=",
                         }
                     ]
                 },
@@ -54,6 +55,7 @@ class TestGetTrainingSequences:
                     tokens=[10, 20, 30, 40, 50],
                     logprobs=[-0.5, -1.2, -0.3],
                     mask=[False, False, True, True, True],
+                    routed_experts="AQAAAAIAAAA=",
                 )
             ]
         )

@@ -16,12 +16,13 @@ pub struct Proxy {
 #[pymethods]
 impl Proxy {
     #[new]
-    #[pyo3(signature = (backend_url, model, listen_addr=None))]
+    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false))]
     fn new(
         py: Python<'_>,
         backend_url: String,
         model: String,
         listen_addr: Option<String>,
+        return_routed_experts: bool,
     ) -> PyResult<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -32,6 +33,7 @@ impl Proxy {
             backend_url,
             model,
             listen_addr: listen_addr.unwrap_or_else(|| "127.0.0.1:0".to_string()),
+            return_routed_experts,
         };
 
         let handle = py.allow_threads(|| ServerHandle::new(config));
@@ -81,6 +83,7 @@ impl Proxy {
                 tokens: s.tokens,
                 logprobs: s.logprobs,
                 mask: s.mask,
+                routed_experts: s.routed_experts,
             })
             .collect())
     }

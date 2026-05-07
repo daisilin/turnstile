@@ -52,6 +52,15 @@ fn request_log_path() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+fn return_routed_experts_from_env() -> bool {
+    env::var("TURNSTILE_RETURN_ROUTED_EXPERTS").is_ok_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 #[derive(Clone, Debug)]
 struct GroupId(String);
 
@@ -78,6 +87,7 @@ pub(crate) struct AppState {
     pub(crate) conversations: Arc<Mutex<conversation::ConversationStore>>,
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
+    pub(crate) return_routed_experts: bool,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
     pub(crate) response_metadata: Option<Arc<Mutex<VecDeque<ResponseMetadata>>>>,
 }
@@ -119,6 +129,14 @@ fn tool_call_format_for_model(model: &str, template: &str) -> output::ToolCallFo
 }
 
 fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
+    load_model_with_options(model, backend, false)
+}
+
+fn load_model_with_options(
+    model: &str,
+    backend: Arc<dyn backend::Backend>,
+    return_routed_experts: bool,
+) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
     let tokenizer = if is_local_path(model) {
@@ -148,6 +166,7 @@ fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
         conversations: Arc::new(Mutex::new(conversation::ConversationStore::default())),
         backend,
         tool_call_format,
+        return_routed_experts,
         request_log_path: req_log_path,
         response_metadata: None,
     }
@@ -211,6 +230,7 @@ pub async fn serve() {
         backend_url: backend_url_from_env(),
         model: model_name(),
         listen_addr: listen_addr(),
+        return_routed_experts: return_routed_experts_from_env(),
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;
@@ -565,6 +585,11 @@ mod tests {
             tool_format: ToolCallFormat::QwenToolCall,
         },
         ModelConfig {
+            alias: "qwen1_5_moe_a2_7b_chat",
+            hf_id: "Qwen/Qwen1.5-MoE-A2.7B-Chat",
+            tool_format: ToolCallFormat::QwenToolCall,
+        },
+        ModelConfig {
             alias: "qwen3_0_6b",
             hf_id: "Qwen/Qwen3-0.6B",
             tool_format: ToolCallFormat::Qwen3ToolCall,
@@ -584,6 +609,8 @@ mod tests {
         input_tokens: Vec<u32>,
         output_tokens: Vec<u32>,
         output_logprobs: Vec<f64>,
+        #[serde(default)]
+        routed_experts: Option<String>,
     }
 
     struct LoadedRequestFixture {
@@ -598,6 +625,8 @@ mod tests {
         input_tokens: Vec<u32>,
         output_tokens: Vec<u32>,
         output_logprobs: Vec<f64>,
+        return_routed_experts: bool,
+        routed_experts: Option<String>,
     }
 
     struct FixtureBackend {
@@ -669,6 +698,20 @@ mod tests {
                     return Err(AppError::Internal("fixture backend input mismatch".into()));
                 }
 
+                if req.return_routed_experts != call.return_routed_experts {
+                    let msg = format!(
+                        "\n  fixture: {}\n    expected return_routed_experts={} but saw {}",
+                        call.label, call.return_routed_experts, req.return_routed_experts
+                    );
+                    self.failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(msg);
+                    return Err(AppError::Internal(
+                        "fixture backend routed-experts setting mismatch".into(),
+                    ));
+                }
+
                 if call.output_tokens.len() != call.output_logprobs.len() {
                     let msg = format!(
                         "\n  fixture: {}\n    output_tokens has {} items but output_logprobs has {}",
@@ -694,6 +737,7 @@ mod tests {
                     output_ids: call.output_tokens,
                     meta_info: MetaInfo {
                         output_token_logprobs,
+                        routed_experts: call.routed_experts,
                     },
                 })
             })
@@ -816,6 +860,7 @@ mod tests {
                 continue;
             }
             let case = case_dir.file_name().unwrap().to_string_lossy().into_owned();
+            let settings = fixture_support::load_fixture_settings(&case_dir);
             let turns = load_request_fixtures(&case, &case_dir);
             let model = turns[0].request.model.clone();
             let _cfg = model_config_for_model(&model);
@@ -832,6 +877,16 @@ mod tests {
                     "[{case}/{}] output_tokens and output_logprobs length mismatch",
                     turn.name
                 );
+                if settings.return_routed_experts {
+                    assert!(
+                        turn.fixture
+                            .routed_experts
+                            .as_ref()
+                            .is_some_and(|s| !s.is_empty()),
+                        "[{case}/{}] settings.json enables return_routed_experts, but fixture has no routed_experts",
+                        turn.name
+                    );
+                }
             }
 
             let backend_calls = turns
@@ -841,10 +896,13 @@ mod tests {
                     input_tokens: turn.fixture.input_tokens.clone(),
                     output_tokens: turn.fixture.output_tokens.clone(),
                     output_logprobs: turn.fixture.output_logprobs.clone(),
+                    return_routed_experts: settings.return_routed_experts,
+                    routed_experts: turn.fixture.routed_experts.clone(),
                 })
                 .collect();
             let backend = Arc::new(FixtureBackend::new(backend_calls));
-            let mut state = load_model(&model, backend.clone());
+            let mut state =
+                load_model_with_options(&model, backend.clone(), settings.return_routed_experts);
 
             for turn in &turns {
                 let mut combined = turn.fixture.input_tokens.clone();

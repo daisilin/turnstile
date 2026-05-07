@@ -2,12 +2,13 @@ use async_openai::types::chat::{
     ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls, FinishReason, FunctionCall,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ToolCallFormat {
     QwenToolCall,
     Qwen3ToolCall,
 }
 
+#[derive(Clone)]
 pub(crate) struct ParsedOutput {
     pub(crate) content: Option<String>,
     pub(crate) tool_calls: Option<Vec<ChatCompletionMessageToolCalls>>,

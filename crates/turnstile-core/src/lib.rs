@@ -1,5 +1,6 @@
 pub mod backend;
 mod chat;
+mod conversation;
 pub mod error;
 #[doc(hidden)]
 pub mod fixture_support;
@@ -74,7 +75,7 @@ pub(crate) struct ResponseMetadata {
 pub(crate) struct AppState {
     pub(crate) tokenizer: Arc<tokenizers::Tokenizer>,
     pub(crate) chat_template: Arc<minijinja::Environment<'static>>,
-    pub(crate) request_log: Arc<Mutex<Vec<RequestRecord>>>,
+    pub(crate) conversations: Arc<Mutex<conversation::ConversationStore>>,
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
@@ -144,7 +145,7 @@ fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
     AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
-        request_log: Arc::new(Mutex::new(Vec::new())),
+        conversations: Arc::new(Mutex::new(conversation::ConversationStore::default())),
         backend,
         tool_call_format,
         request_log_path: req_log_path,
@@ -379,9 +380,9 @@ mod tests {
     #[test]
     fn render_tool_call_conversation() {
         let state = load_model(MODEL, dummy_backend());
-        let mut messages = serde_json::json!([
-            {"role": "user", "content": "What's the weather in SF?"},
-            {
+        let mut messages = vec![
+            serde_json::json!({"role": "user", "content": "What's the weather in SF?"}),
+            serde_json::json!({
                 "role": "assistant",
                 "content": null,
                 "tool_calls": [{
@@ -392,13 +393,13 @@ mod tests {
                         "arguments": "{\"location\":\"SF\"}"
                     }
                 }]
-            },
-            {
+            }),
+            serde_json::json!({
                 "role": "tool",
                 "tool_call_id": "call_abc",
                 "content": "72°F and sunny"
-            }
-        ]);
+            }),
+        ];
         chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
 
         let tmpl = state.chat_template.get_template("chat").unwrap();
@@ -435,9 +436,8 @@ mod tests {
     #[test]
     fn render_tool_call_with_tools_context() {
         let state = load_model(MODEL, dummy_backend());
-        let mut messages = serde_json::json!([
-            {"role": "user", "content": "What's the weather?"}
-        ]);
+        let mut messages =
+            vec![serde_json::json!({"role": "user", "content": "What's the weather?"})];
         chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
 
         let tools = serde_json::json!([{
@@ -973,9 +973,9 @@ mod tests {
     #[test]
     fn render_parallel_tool_calls() {
         let state = load_model(MODEL, dummy_backend());
-        let mut messages = serde_json::json!([
-            {"role": "user", "content": "Weather in SF and NYC?"},
-            {
+        let mut messages = vec![
+            serde_json::json!({"role": "user", "content": "Weather in SF and NYC?"}),
+            serde_json::json!({
                 "role": "assistant",
                 "content": null,
                 "tool_calls": [
@@ -996,18 +996,18 @@ mod tests {
                         }
                     }
                 ]
-            },
-            {
+            }),
+            serde_json::json!({
                 "role": "tool",
                 "tool_call_id": "call_1",
                 "content": "72°F"
-            },
-            {
+            }),
+            serde_json::json!({
                 "role": "tool",
                 "tool_call_id": "call_2",
                 "content": "65°F"
-            }
-        ]);
+            }),
+        ];
         chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
 
         let tmpl = state.chat_template.get_template("chat").unwrap();

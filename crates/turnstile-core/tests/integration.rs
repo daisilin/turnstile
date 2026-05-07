@@ -11,6 +11,7 @@ use turnstile_core::{
 struct MockBackend {
     tokenizer: Arc<tokenizers::Tokenizer>,
     responses: Mutex<VecDeque<String>>,
+    requests: Mutex<Vec<Vec<u32>>>,
     default_response: String,
 }
 
@@ -19,6 +20,7 @@ impl MockBackend {
         Self {
             tokenizer,
             responses: Mutex::new(VecDeque::new()),
+            requests: Mutex::new(Vec::new()),
             default_response: default_response.to_string(),
         }
     }
@@ -26,14 +28,28 @@ impl MockBackend {
     fn enqueue_response(&self, text: &str) {
         self.responses.lock().unwrap().push_back(text.to_string());
     }
+
+    fn encode(&self, text: &str) -> Vec<u32> {
+        self.tokenizer
+            .encode(text, false)
+            .expect("mock tokenizer encode failed")
+            .get_ids()
+            .to_vec()
+    }
+
+    fn requests(&self) -> Vec<Vec<u32>> {
+        self.requests.lock().unwrap().clone()
+    }
 }
 
 impl Backend for MockBackend {
     fn generate<'a>(
         &'a self,
-        _req: &'a GenerateRequest,
+        req: &'a GenerateRequest,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async move {
+            self.requests.lock().unwrap().push(req.input_ids.clone());
+
             let text = self
                 .responses
                 .lock()
@@ -41,11 +57,7 @@ impl Backend for MockBackend {
                 .pop_front()
                 .unwrap_or_else(|| self.default_response.clone());
 
-            let encoding = self
-                .tokenizer
-                .encode(text.as_str(), false)
-                .expect("mock tokenizer encode failed");
-            let output_ids = encoding.get_ids().to_vec();
+            let output_ids = self.encode(text.as_str());
             let logprobs: Vec<(f64, u32, Option<serde_json::Value>)> =
                 output_ids.iter().map(|&id| (-0.1, id, None)).collect();
 
@@ -93,7 +105,7 @@ fn parse_sse_data_lines(body: &str) -> Vec<String> {
 #[tokio::test]
 async fn healthy() {
     let backend = create_mock_backend();
-    let (_handle, base_url) = start_server(backend).await;
+    let (_handle, base_url) = start_server(backend.clone()).await;
 
     let resp = reqwest::get(format!("{base_url}/health"))
         .await
@@ -104,7 +116,7 @@ async fn healthy() {
 #[tokio::test]
 async fn chat_completion() {
     let backend = create_mock_backend();
-    let (_handle, base_url) = start_server(backend).await;
+    let (_handle, base_url) = start_server(backend.clone()).await;
 
     let url = format!("{base_url}/group/test_group/v1/chat/completions");
     let body = serde_json::json!({
@@ -336,7 +348,7 @@ async fn multi_turn_merges_into_single_sequence() {
     backend.enqueue_response("Hello there!");
     backend.enqueue_response("You're welcome!");
 
-    let (_handle, base_url) = start_server(backend).await;
+    let (_handle, base_url) = start_server(backend.clone()).await;
 
     let group = "multi_turn_group";
     let client = reqwest::Client::new();
@@ -382,6 +394,21 @@ async fn multi_turn_merges_into_single_sequence() {
         .await
         .expect("turn 2 failed");
     assert_eq!(resp2.status(), 200);
+
+    let backend_requests = backend.requests();
+    assert_eq!(backend_requests.len(), 2);
+    let turn1_output_tokens = backend.encode("Hello there!");
+    assert!(
+        backend_requests[1].starts_with(&backend_requests[0]),
+        "second backend request should include the first prompt prefix"
+    );
+    let output_start = backend_requests[0].len();
+    let output_end = output_start + turn1_output_tokens.len();
+    assert_eq!(
+        &backend_requests[1][output_start..output_end],
+        turn1_output_tokens.as_slice(),
+        "second backend request should stitch stored first-turn output ids verbatim"
+    );
 
     // Should merge into exactly 1 sequence
     let sequences_url = format!("{base_url}/group/{group}/v1/training/sequences");

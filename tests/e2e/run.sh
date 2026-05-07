@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
 PID_FILE="$SCRIPT_DIR/.turnstile.pid"
+LOG_FILE="$SCRIPT_DIR/.turnstile.log"
 
 cleanup() {
     if [[ -f "$PID_FILE" ]]; then
@@ -55,7 +56,7 @@ start_turnstile() {
     local port="${listen_addr##*:}"
 
     echo "==> Starting turnstile..."
-    MODEL_NAME="Qwen/Qwen2.5-0.5B-Instruct" BACKEND_URL="http://localhost:30000" "$REPO_ROOT/target/debug/turnstile-core" &
+    setsid env MODEL_NAME="Qwen/Qwen2.5-0.5B-Instruct" BACKEND_URL="http://localhost:${SGLANG_PORT:-30000}" TURNSTILE_LISTEN_ADDR="$listen_addr" "$REPO_ROOT/target/debug/turnstile-core" > "$LOG_FILE" 2>&1 < /dev/null &
     echo $! > "$PID_FILE"
 
     for i in $(seq 1 30); do
@@ -66,6 +67,7 @@ start_turnstile() {
         sleep 0.5
     done
     echo "==> WARNING: turnstile did not become healthy within 15s"
+    tail -50 "$LOG_FILE" 2>/dev/null || true
 }
 
 case "${1:-run}" in

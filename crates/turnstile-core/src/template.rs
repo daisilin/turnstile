@@ -1,5 +1,23 @@
 use minijinja::{Error, ErrorKind, Value};
 
+const QWEN_SUFFIX_TEMPLATE: &str = r#"
+{% for turn in turns -%}
+{% if turn.role == "user" -%}
+<|im_start|>user
+{{ turn.content }}<|im_end|>
+{% elif turn.role == "tool" -%}
+<|im_start|>user
+{% for content in turn.tool_responses -%}
+<tool_response>
+{{ content }}
+</tool_response>
+{% endfor -%}
+<|im_end|>
+{% endif -%}
+{% endfor -%}
+<|im_start|>assistant
+"#;
+
 pub fn build_environment(template_str: String) -> minijinja::Environment<'static> {
     let mut env = minijinja::Environment::new();
     env.add_filter("tojson", python_tojson);
@@ -20,6 +38,8 @@ pub fn build_environment(template_str: String) -> minijinja::Environment<'static
     });
     env.add_template_owned("chat".to_string(), template_str)
         .expect("failed to compile chat template");
+    env.add_template_owned("qwen_suffix".to_string(), QWEN_SUFFIX_TEMPLATE.to_string())
+        .expect("failed to compile qwen suffix template");
     env
 }
 

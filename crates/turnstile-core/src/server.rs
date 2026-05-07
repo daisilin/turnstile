@@ -79,19 +79,19 @@ impl ServerHandle {
     }
 
     pub fn training_sequences(&self, group_id: &str) -> Vec<training::TrainingSequence> {
-        let log = self
+        let conversations = self
             .state
-            .request_log
+            .conversations
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        training::sequences_for_group(&log, group_id)
+        training::sequences_for_group(&conversations, group_id)
     }
 
     pub fn clear_group(&self, group_id: &str) {
         self.state
-            .request_log
+            .conversations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|r| r.group_id != group_id);
+            .delete_group(group_id);
     }
 }

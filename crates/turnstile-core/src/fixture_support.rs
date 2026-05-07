@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{self, Backend};
 use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
-use crate::{RequestRecord, chat, load_model, training};
+use crate::{chat, load_model, training};
 
 pub const FIXTURE_CREATED: u32 = 1_700_000_000;
 
@@ -139,26 +139,55 @@ pub fn expected_response(
     .map_err(|e| format!("response serialization error: {e}"))
 }
 
-pub fn training_json(case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {
-    let records: Vec<RequestRecord> = fixtures
-        .iter()
-        .map(|fixture| {
-            let request_model = fixture
-                .request
-                .get("model")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            RequestRecord {
-                group_id: case.to_string(),
-                model: request_model,
-                input_tokens: fixture.input_tokens.clone(),
-                output_tokens: fixture.output_tokens.clone(),
-                logprobs: fixture.output_logprobs.clone(),
-                timestamp: 0,
-            }
-        })
-        .collect();
-    let sequences = training::sequences_for_group(&records, case);
+fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence {
+    let input_len = fixture.input_tokens.len();
+    let output_len = fixture.output_tokens.len();
+    let mut tokens = Vec::with_capacity(input_len + output_len);
+    tokens.extend_from_slice(&fixture.input_tokens);
+    tokens.extend_from_slice(&fixture.output_tokens);
+    let mut logprobs = vec![0.0; input_len];
+    logprobs.extend_from_slice(&fixture.output_logprobs);
+    let mut mask = vec![false; input_len];
+    mask.extend(std::iter::repeat_n(true, output_len));
+    training::TrainingSequence {
+        tokens,
+        logprobs,
+        mask,
+    }
+}
+
+fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
+    let mut sequences: Vec<training::TrainingSequence> = Vec::new();
+    for fixture in fixtures {
+        let merge_idx = sequences
+            .iter()
+            .position(|previous| fixture.input_tokens.starts_with(&previous.tokens));
+        if let Some(idx) = merge_idx {
+            let previous = &mut sequences[idx];
+            let overlap_len = previous.tokens.len();
+            let new_input = &fixture.input_tokens[overlap_len..];
+            previous.tokens.extend_from_slice(new_input);
+            previous
+                .logprobs
+                .extend(std::iter::repeat_n(0.0, new_input.len()));
+            previous
+                .mask
+                .extend(std::iter::repeat_n(false, new_input.len()));
+            previous.tokens.extend_from_slice(&fixture.output_tokens);
+            previous
+                .logprobs
+                .extend_from_slice(&fixture.output_logprobs);
+            previous
+                .mask
+                .extend(std::iter::repeat_n(true, fixture.output_tokens.len()));
+        } else {
+            sequences.push(sequence_for_fixture(fixture));
+        }
+    }
+    sequences
+}
+
+pub fn training_json(_case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {
+    let sequences = training_sequences_for_fixtures(fixtures);
     serde_json::to_value(training::TrainingSequencesResponse { sequences }).unwrap()
 }

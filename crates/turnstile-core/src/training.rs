@@ -1,10 +1,10 @@
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde::Serialize;
 
-use crate::{AppState, GroupId, RequestRecord};
+use crate::conversation::{ConversationSegment, ConversationStore};
+use crate::{AppState, GroupId};
 
-/// A contiguous training sequence spanning one or more conversation turns.
-/// Multi-turn conversations whose input prefixes overlap are merged automatically.
+/// A contiguous training sequence spanning one stored conversation.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct TrainingSequence {
     pub tokens: Vec<u32>,
@@ -17,16 +17,45 @@ pub struct TrainingSequencesResponse {
     pub sequences: Vec<TrainingSequence>,
 }
 
-fn build_training_sequence(record: &RequestRecord) -> TrainingSequence {
-    let input_len = record.input_tokens.len();
-    let output_len = record.output_tokens.len();
-    let mut tokens = Vec::with_capacity(input_len + output_len);
-    tokens.extend_from_slice(&record.input_tokens);
-    tokens.extend_from_slice(&record.output_tokens);
-    let mut mask = vec![false; input_len + output_len];
-    mask[input_len..].fill(true);
-    let mut logprobs = vec![0.0; input_len];
-    logprobs.extend_from_slice(&record.logprobs);
+pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> TrainingSequence {
+    let token_len: usize = segments
+        .iter()
+        .map(|segment| match segment {
+            ConversationSegment::Input { tokens, .. }
+            | ConversationSegment::Output { tokens, .. } => tokens.len(),
+        })
+        .sum();
+    let mut tokens = Vec::with_capacity(token_len);
+    let mut logprobs = Vec::with_capacity(token_len);
+    let mut mask = Vec::with_capacity(token_len);
+
+    for segment in segments {
+        match segment {
+            ConversationSegment::Input {
+                tokens: input_tokens,
+                ..
+            } => {
+                tokens.extend_from_slice(input_tokens);
+                logprobs.extend(std::iter::repeat_n(0.0, input_tokens.len()));
+                mask.extend(std::iter::repeat_n(false, input_tokens.len()));
+            }
+            ConversationSegment::Output {
+                tokens: output_tokens,
+                logprobs: output_logprobs,
+                ..
+            } => {
+                assert_eq!(
+                    output_tokens.len(),
+                    output_logprobs.len(),
+                    "output token/logprob length mismatch"
+                );
+                tokens.extend_from_slice(output_tokens);
+                logprobs.extend_from_slice(output_logprobs);
+                mask.extend(std::iter::repeat_n(true, output_tokens.len()));
+            }
+        }
+    }
+
     TrainingSequence {
         tokens,
         logprobs,
@@ -34,38 +63,27 @@ fn build_training_sequence(record: &RequestRecord) -> TrainingSequence {
     }
 }
 
-pub fn sequences_for_group(log: &[RequestRecord], group_id: &str) -> Vec<TrainingSequence> {
-    let mut sequences: Vec<TrainingSequence> = Vec::new();
-    for r in log.iter().filter(|r| r.group_id == group_id) {
-        let merge_idx = sequences
-            .iter()
-            .position(|prev| r.input_tokens.starts_with(&prev.tokens));
-        if let Some(idx) = merge_idx {
-            let prev = &mut sequences[idx];
-            let overlap_len = prev.tokens.len();
-            let new_input = &r.input_tokens[overlap_len..];
-            prev.tokens.extend_from_slice(new_input);
-            prev.logprobs
-                .extend(std::iter::repeat_n(0.0, new_input.len()));
-            prev.mask
-                .extend(std::iter::repeat_n(false, new_input.len()));
-            prev.tokens.extend_from_slice(&r.output_tokens);
-            prev.logprobs.extend_from_slice(&r.logprobs);
-            prev.mask
-                .extend(std::iter::repeat_n(true, r.output_tokens.len()));
-        } else {
-            sequences.push(build_training_sequence(r));
-        }
-    }
-    sequences
+pub(crate) fn sequences_for_group(
+    conversations: &ConversationStore,
+    group_id: &str,
+) -> Vec<TrainingSequence> {
+    conversations
+        .conversations()
+        .iter()
+        .filter(|conversation| conversation.group_id == group_id)
+        .map(|conversation| build_training_sequence(&conversation.segments))
+        .collect()
 }
 
 pub(crate) async fn training_sequences(
     State(state): State<AppState>,
     Extension(group_id): Extension<GroupId>,
 ) -> Json<TrainingSequencesResponse> {
-    let log = state.request_log.lock().unwrap_or_else(|e| e.into_inner());
-    let sequences = sequences_for_group(&log, &group_id.0);
+    let conversations = state
+        .conversations
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let sequences = sequences_for_group(&conversations, &group_id.0);
 
     tracing::info!(
         group_id = %group_id.0,
@@ -81,77 +99,112 @@ pub(crate) async fn delete_training_sequences(
     Extension(group_id): Extension<GroupId>,
 ) -> StatusCode {
     state
-        .request_log
+        .conversations
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|r| r.group_id != group_id.0);
+        .delete_group(&group_id.0);
     StatusCode::NO_CONTENT
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::{CanonicalChatMessages, ConversationStore};
+    use crate::output::ToolCallFormat;
 
     #[test]
-    fn build_sequence_concatenates_tokens_and_masks_output() {
-        let seq = build_training_sequence(&RequestRecord {
-            group_id: "a".into(),
-            model: "test".into(),
-            input_tokens: vec![1, 2, 3],
-            output_tokens: vec![4, 5],
-            logprobs: vec![-0.4, -0.5],
-            timestamp: 0,
-        });
+    fn input_output_segments_flatten_into_one_token_list() {
+        let seq = build_training_sequence(&[
+            ConversationSegment::Input {
+                messages: CanonicalChatMessages::from(vec![
+                    serde_json::json!({"role": "user", "content": "hi"}),
+                ]),
+                tokens: vec![1, 2, 3],
+            },
+            ConversationSegment::Output {
+                messages: CanonicalChatMessages::from(vec![
+                    serde_json::json!({"role": "assistant", "content": "hello"}),
+                ]),
+                tokens: vec![4, 5],
+                logprobs: vec![-0.4, -0.5],
+            },
+        ]);
         assert_eq!(seq.tokens, vec![1, 2, 3, 4, 5]);
         assert_eq!(seq.mask, vec![false, false, false, true, true]);
         assert_eq!(seq.logprobs, vec![0.0, 0.0, 0.0, -0.4, -0.5]);
     }
 
     #[test]
-    fn build_sequence_handles_empty_output() {
-        let seq = build_training_sequence(&RequestRecord {
-            group_id: "a".into(),
-            model: "test".into(),
-            input_tokens: vec![1, 2],
-            output_tokens: vec![],
-            logprobs: vec![],
-            timestamp: 0,
-        });
-        assert_eq!(seq.tokens, vec![1, 2]);
-        assert_eq!(seq.mask, vec![false, false]);
-        assert_eq!(seq.logprobs, vec![0.0, 0.0]);
+    fn input_output_input_output_masks_and_logprobs_align() {
+        let seq = build_training_sequence(&[
+            ConversationSegment::Input {
+                messages: CanonicalChatMessages::default(),
+                tokens: vec![1, 2],
+            },
+            ConversationSegment::Output {
+                messages: CanonicalChatMessages::default(),
+                tokens: vec![3],
+                logprobs: vec![-0.3],
+            },
+            ConversationSegment::Input {
+                messages: CanonicalChatMessages::default(),
+                tokens: vec![4, 5],
+            },
+            ConversationSegment::Output {
+                messages: CanonicalChatMessages::default(),
+                tokens: vec![6, 7],
+                logprobs: vec![-0.6, -0.7],
+            },
+        ]);
+
+        assert_eq!(seq.tokens, vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(seq.mask, vec![false, false, true, false, false, true, true]);
+        assert_eq!(seq.logprobs, vec![0.0, 0.0, -0.3, 0.0, 0.0, -0.6, -0.7]);
+        assert_eq!(seq.tokens.len(), seq.mask.len());
+        assert_eq!(seq.tokens.len(), seq.logprobs.len());
     }
 
     #[test]
     fn filters_by_group_and_builds_mask() {
-        let log = vec![
-            RequestRecord {
-                group_id: "a".into(),
-                model: "test".into(),
-                input_tokens: vec![1, 2],
-                output_tokens: vec![3],
-                logprobs: vec![-0.3],
-                timestamp: 0,
-            },
-            RequestRecord {
-                group_id: "b".into(),
-                model: "test".into(),
-                input_tokens: vec![4],
-                output_tokens: vec![5, 6],
-                logprobs: vec![-0.5, -0.6],
-                timestamp: 0,
-            },
-            RequestRecord {
-                group_id: "a".into(),
-                model: "test".into(),
-                input_tokens: vec![7],
-                output_tokens: vec![8],
-                logprobs: vec![-0.8],
-                timestamp: 0,
-            },
-        ];
+        let mut store = ConversationStore::default();
+        store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![1, 2],
+            vec![],
+            vec![3],
+            vec![-0.3],
+            0,
+        );
+        store.start_completed_turn(
+            "b".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![4],
+            vec![],
+            vec![5, 6],
+            vec![-0.5, -0.6],
+            0,
+        );
+        store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![7],
+            vec![],
+            vec![8],
+            vec![-0.8],
+            0,
+        );
 
-        let seqs = sequences_for_group(&log, "a");
+        let seqs = sequences_for_group(&store, "a");
         assert_eq!(seqs.len(), 2);
 
         assert_eq!(seqs[0].tokens, vec![1, 2, 3]);
@@ -165,39 +218,48 @@ mod tests {
 
     #[test]
     fn returns_empty_for_unknown_group() {
-        let log = vec![RequestRecord {
-            group_id: "a".into(),
-            model: "test".into(),
-            input_tokens: vec![1],
-            output_tokens: vec![2],
-            logprobs: vec![-0.2],
-            timestamp: 0,
-        }];
-        assert!(sequences_for_group(&log, "nonexistent").is_empty());
+        let mut store = ConversationStore::default();
+        store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![1],
+            vec![],
+            vec![2],
+            vec![-0.2],
+            0,
+        );
+        assert!(sequences_for_group(&store, "nonexistent").is_empty());
     }
 
     #[test]
-    fn merges_overlapping_turns() {
-        let log = vec![
-            RequestRecord {
-                group_id: "a".into(),
-                model: "test".into(),
-                input_tokens: vec![1, 2, 3],
-                output_tokens: vec![4, 5],
-                logprobs: vec![-0.4, -0.5],
-                timestamp: 0,
-            },
-            RequestRecord {
-                group_id: "a".into(),
-                model: "test".into(),
-                input_tokens: vec![1, 2, 3, 4, 5, 6, 7],
-                output_tokens: vec![8, 9],
-                logprobs: vec![-0.8, -0.9],
-                timestamp: 1,
-            },
-        ];
+    fn appended_turns_are_already_one_conversation() {
+        let mut store = ConversationStore::default();
+        let id = store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![1, 2, 3],
+            vec![],
+            vec![4, 5],
+            vec![-0.4, -0.5],
+            0,
+        );
+        assert!(store.append_completed_turn(
+            id,
+            vec![],
+            vec![6, 7],
+            vec![],
+            vec![8, 9],
+            vec![-0.8, -0.9],
+            1,
+        ));
 
-        let seqs = sequences_for_group(&log, "a");
+        let seqs = sequences_for_group(&store, "a");
         assert_eq!(seqs.len(), 1);
         assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(
@@ -211,47 +273,52 @@ mod tests {
     }
 
     #[test]
-    fn interleaved_conversations_merge_independently() {
-        let log = vec![
-            // A turn 1: input [1,2,3], output [4,5]
-            RequestRecord {
-                group_id: "g".into(),
-                model: "test".into(),
-                input_tokens: vec![1, 2, 3],
-                output_tokens: vec![4, 5],
-                logprobs: vec![-0.4, -0.5],
-                timestamp: 0,
-            },
-            // B turn 1: input [10,20,30], output [40,50]
-            RequestRecord {
-                group_id: "g".into(),
-                model: "test".into(),
-                input_tokens: vec![10, 20, 30],
-                output_tokens: vec![40, 50],
-                logprobs: vec![-0.1, -0.2],
-                timestamp: 1,
-            },
-            // A turn 2: extends A1 (prefix = A1's full tokens [1,2,3,4,5])
-            RequestRecord {
-                group_id: "g".into(),
-                model: "test".into(),
-                input_tokens: vec![1, 2, 3, 4, 5, 6, 7],
-                output_tokens: vec![8, 9],
-                logprobs: vec![-0.8, -0.9],
-                timestamp: 2,
-            },
-            // B turn 2: extends B1 (prefix = B1's full tokens [10,20,30,40,50])
-            RequestRecord {
-                group_id: "g".into(),
-                model: "test".into(),
-                input_tokens: vec![10, 20, 30, 40, 50, 60, 70],
-                output_tokens: vec![80, 90],
-                logprobs: vec![-0.3, -0.4],
-                timestamp: 3,
-            },
-        ];
+    fn interleaved_conversations_stay_independent() {
+        let mut store = ConversationStore::default();
+        let a_id = store.start_completed_turn(
+            "g".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![1, 2, 3],
+            vec![],
+            vec![4, 5],
+            vec![-0.4, -0.5],
+            0,
+        );
+        let b_id = store.start_completed_turn(
+            "g".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![10, 20, 30],
+            vec![],
+            vec![40, 50],
+            vec![-0.1, -0.2],
+            1,
+        );
+        assert!(store.append_completed_turn(
+            a_id,
+            vec![],
+            vec![6, 7],
+            vec![],
+            vec![8, 9],
+            vec![-0.8, -0.9],
+            2,
+        ));
+        assert!(store.append_completed_turn(
+            b_id,
+            vec![],
+            vec![60, 70],
+            vec![],
+            vec![80, 90],
+            vec![-0.3, -0.4],
+            3,
+        ));
 
-        let seqs = sequences_for_group(&log, "g");
+        let seqs = sequences_for_group(&store, "g");
         assert_eq!(
             seqs.len(),
             2,
@@ -283,27 +350,69 @@ mod tests {
     }
 
     #[test]
-    fn non_overlapping_turns_stay_separate() {
-        let log = vec![
-            RequestRecord {
-                group_id: "a".into(),
-                model: "test".into(),
-                input_tokens: vec![1, 2],
-                output_tokens: vec![3],
-                logprobs: vec![-0.3],
-                timestamp: 0,
-            },
-            RequestRecord {
-                group_id: "a".into(),
-                model: "test".into(),
-                input_tokens: vec![10, 20],
-                output_tokens: vec![30],
-                logprobs: vec![-0.1],
-                timestamp: 1,
-            },
-        ];
+    fn separate_conversations_stay_separate() {
+        let mut store = ConversationStore::default();
+        store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![1, 2],
+            vec![],
+            vec![3],
+            vec![-0.3],
+            0,
+        );
+        store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![],
+            vec![10, 20],
+            vec![],
+            vec![30],
+            vec![-0.1],
+            1,
+        );
 
-        let seqs = sequences_for_group(&log, "a");
+        let seqs = sequences_for_group(&store, "a");
         assert_eq!(seqs.len(), 2);
+    }
+
+    #[test]
+    fn prior_output_tokens_are_preserved_without_retokenizing_later_prompts() {
+        let mut store = ConversationStore::default();
+        let non_roundtrippable_output = vec![42, 43, 44];
+        let id = store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![serde_json::json!({"role": "user", "content": "prompt"})],
+            vec![1],
+            vec![serde_json::json!({"role": "assistant", "content": "different text"})],
+            non_roundtrippable_output.clone(),
+            vec![-0.42, -0.43, -0.44],
+            0,
+        );
+        assert!(store.append_completed_turn(
+            id,
+            vec![serde_json::json!({"role": "user", "content": "followup"})],
+            vec![100],
+            vec![serde_json::json!({"role": "assistant", "content": "answer"})],
+            vec![200],
+            vec![-0.2],
+            1,
+        ));
+
+        let seq = &sequences_for_group(&store, "a")[0];
+        assert_eq!(&seq.tokens[1..4], non_roundtrippable_output.as_slice());
+        assert_eq!(
+            seq.tokens,
+            vec![1, 42, 43, 44, 100, 200],
+            "flattening should use stored output token ids verbatim"
+        );
     }
 }

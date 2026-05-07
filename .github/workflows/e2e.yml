@@ -6,13 +6,31 @@ on:
   pull_request:
 
 jobs:
-  e2e:
+  rust-e2e:
     runs-on: [self-hosted, linux]
+    env:
+      COMPOSE_PROJECT_NAME: turnstile-e2e-rust-${{ github.run_id }}-${{ github.run_attempt }}
+      SGLANG_PORT: "30000"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: ./tests/e2e/run.sh
+      - run: ./tests/e2e/run.sh --rust
+      - name: Show sglang logs on failure
+        if: failure()
+        run: docker compose -f tests/e2e/docker-compose.yml logs --tail=100
+      - name: Cleanup
+        if: always()
+        run: docker compose -f tests/e2e/docker-compose.yml down
+
+  python-e2e:
+    runs-on: [self-hosted, linux]
+    env:
+      COMPOSE_PROJECT_NAME: turnstile-e2e-python-${{ github.run_id }}-${{ github.run_attempt }}
+      SGLANG_PORT: "30001"
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./tests/e2e/run.sh --python
       - name: Show sglang logs on failure
         if: failure()
         run: docker compose -f tests/e2e/docker-compose.yml logs --tail=100

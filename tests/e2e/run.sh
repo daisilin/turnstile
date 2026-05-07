@@ -70,7 +70,22 @@ start_turnstile() {
     tail -50 "$LOG_FILE" 2>/dev/null || true
 }
 
-case "${1:-run}" in
+run_rust_e2e() {
+    echo "==> Running Rust e2e tests..."
+    cargo test --manifest-path "$SCRIPT_DIR/Cargo.toml" -- --nocapture
+}
+
+run_python_e2e() {
+    echo "==> Building turnstile wheel image..."
+    docker build -t turnstile-wheel:local -f "$REPO_ROOT/bindings/python/Dockerfile" --target wheel "$REPO_ROOT"
+
+    echo "==> Running Python e2e tests..."
+    docker compose -f "$COMPOSE_FILE" run --rm --build python-e2e
+}
+
+mode="${1:-run}"
+
+case "$mode" in
     --up)
         do_up
         start_turnstile
@@ -83,24 +98,37 @@ case "${1:-run}" in
         do_down
         exit 0
         ;;
+    --rust|rust)
+        mode="rust"
+        ;;
+    --python|python)
+        mode="python"
+        ;;
     run|"")
+        mode="run"
         ;;
     *)
-        echo "Usage: $0 [--up|--down]" >&2
+        echo "Usage: $0 [--up|--down|--rust|--python]" >&2
         exit 1
         ;;
 esac
 
 trap do_down EXIT
 
-do_up
-start_turnstile
-
-echo "==> Running Rust e2e tests..."
-cargo test --manifest-path "$SCRIPT_DIR/Cargo.toml" -- --nocapture
-
-echo "==> Building turnstile wheel image..."
-docker build -t turnstile-wheel:local -f "$REPO_ROOT/bindings/python/Dockerfile" --target wheel "$REPO_ROOT"
-
-echo "==> Running Python e2e tests..."
-docker compose -f "$COMPOSE_FILE" run --rm --build python-e2e
+case "$mode" in
+    run)
+        do_up
+        start_turnstile
+        run_rust_e2e
+        run_python_e2e
+        ;;
+    rust)
+        do_up
+        start_turnstile
+        run_rust_e2e
+        ;;
+    python)
+        do_up
+        run_python_e2e
+        ;;
+esac

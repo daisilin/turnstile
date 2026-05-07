@@ -1,7 +1,13 @@
-.PHONY: e2e e2e-up e2e-down test-tokenization regenerate-tokenization-fixtures
+.PHONY: e2e e2e-rust e2e-python e2e-up e2e-down test-tokenization regenerate-tokenization-fixtures
 
 e2e:
 	./tests/e2e/run.sh
+
+e2e-rust:
+	./tests/e2e/run.sh --rust
+
+e2e-python:
+	./tests/e2e/run.sh --python
 
 e2e-up:
 	./tests/e2e/run.sh --up

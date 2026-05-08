@@ -8,7 +8,15 @@ use serde::Serialize;
 #[derive(Debug)]
 pub enum AppError {
     BadRequest(String),
+    BadRequestWithBackendError {
+        message: String,
+        backend_error: serde_json::Value,
+    },
     BackendUnavailable(String),
+    BackendUnavailableWithBackendError {
+        message: String,
+        backend_error: serde_json::Value,
+    },
     Internal(String),
 }
 
@@ -21,13 +29,21 @@ struct ErrorBody {
 struct ErrorDetail {
     r#type: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend_error: Option<serde_json::Value>,
 }
 
 impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AppError::BadRequest(msg) => write!(f, "[bad_request] {msg}"),
+            AppError::BadRequestWithBackendError { message, .. } => {
+                write!(f, "[bad_request] {message}")
+            }
             AppError::BackendUnavailable(msg) => write!(f, "[backend_unavailable] {msg}"),
+            AppError::BackendUnavailableWithBackendError { message, .. } => {
+                write!(f, "[backend_unavailable] {message}")
+            }
             AppError::Internal(msg) => write!(f, "[internal_error] {msg}"),
         }
     }
@@ -37,18 +53,42 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         tracing::error!("{self}");
 
-        let (status, type_str, message) = match self {
-            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "bad_request", msg),
+        let (status, type_str, message, backend_error) = match self {
+            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, "bad_request", msg, None),
+            AppError::BadRequestWithBackendError {
+                message,
+                backend_error,
+            } => (
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                message,
+                Some(backend_error),
+            ),
             AppError::BackendUnavailable(msg) => {
-                (StatusCode::BAD_GATEWAY, "backend_unavailable", msg)
+                (StatusCode::BAD_GATEWAY, "backend_unavailable", msg, None)
             }
-            AppError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg),
+            AppError::BackendUnavailableWithBackendError {
+                message,
+                backend_error,
+            } => (
+                StatusCode::BAD_GATEWAY,
+                "backend_unavailable",
+                message,
+                Some(backend_error),
+            ),
+            AppError::Internal(msg) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                msg,
+                None,
+            ),
         };
 
         let body = ErrorBody {
             error: ErrorDetail {
                 r#type: type_str,
                 message,
+                backend_error,
             },
         };
 
@@ -96,6 +136,29 @@ mod tests {
             "connection refused",
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn bad_request_with_backend_error_response() {
+        let response = AppError::BadRequestWithBackendError {
+            message: "backend returned 400 Bad Request".into(),
+            backend_error: serde_json::json!({
+                "error": {
+                    "message": "too many tokens"
+                }
+            }),
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["type"], "bad_request");
+        assert_eq!(json["error"]["message"], "backend returned 400 Bad Request");
+        assert_eq!(
+            json["error"]["backend_error"]["error"]["message"],
+            "too many tokens"
+        );
     }
 
     #[tokio::test]

@@ -595,6 +595,41 @@ async fn invalid_group_id_returns_structured_error() {
 }
 
 #[tokio::test]
+async fn backend_context_length_error_returns_bad_request_with_message() {
+    let url = format!(
+        "{}/group/context_error_group/v1/chat/completions",
+        turnstile_url()
+    );
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 32768
+    });
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+
+    assert_eq!(resp.status(), 400);
+    let data: serde_json::Value = resp.json().await.expect("response should be json");
+    assert_eq!(data["error"]["type"], "bad_request");
+    assert_eq!(data["error"]["message"], "backend returned 400 Bad Request");
+    let message = data["error"]["backend_error"]["error"]["message"]
+        .as_str()
+        .expect("backend error message should be a string");
+    assert!(
+        message.contains("Requested token count exceeds"),
+        "should preserve sglang context error message, got: {message}"
+    );
+    assert!(
+        message.contains("32768 tokens"),
+        "should preserve sglang token limit details, got: {message}"
+    );
+}
+
+#[tokio::test]
 async fn streaming_chat_completion() {
     let url = format!(
         "{}/group/stream_test_group/v1/chat/completions",

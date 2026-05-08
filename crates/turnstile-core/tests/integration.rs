@@ -201,6 +201,37 @@ async fn chat_completion() {
 }
 
 #[tokio::test]
+async fn chat_completion_handles_split_multibyte_output() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("\u{1D11E}");
+    let (_handle, base_url) = start_server(backend.clone()).await;
+
+    let url = format!("{base_url}/group/multibyte_group/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Return the symbol."}
+        ],
+        "max_tokens": 8
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("server not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid response json");
+    assert_eq!(data["choices"][0]["message"]["content"], "\u{1D11E}");
+    assert_eq!(
+        data["usage"]["completion_tokens"],
+        backend.encode("\u{1D11E}").len()
+    );
+}
+
+#[tokio::test]
 async fn routed_experts_disabled_by_default() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend.clone()).await;

@@ -670,7 +670,7 @@ struct CompletionResult {
     model: String,
     created: u32,
     prompt_tokens: u32,
-    token_texts: Vec<String>,
+    completion_tokens: u32,
     parsed_output: ParsedOutput,
 }
 
@@ -700,22 +700,12 @@ async fn complete(
     });
     let seeded = metadata.is_some();
 
-    let mut token_texts: Vec<String> = Vec::with_capacity(result.output_ids.len());
-    for (i, _) in result.output_ids.iter().enumerate() {
-        let prefix = state
-            .tokenizer
-            .decode(&result.output_ids[..i], true)
-            .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
-        let with_token = state
-            .tokenizer
-            .decode(&result.output_ids[..=i], true)
-            .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
-        token_texts.push(with_token[prefix.len()..].to_string());
-    }
-
     let prompt_tokens = result.input_ids.len() as u32;
     let output_token_count = result.output_ids.len();
-    let output_text: String = token_texts.concat();
+    let output_text = state
+        .tokenizer
+        .decode(&result.output_ids, true)
+        .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
     let parsed_output = parse_tool_calls(&output_text, state.tool_call_format, seeded);
     let assistant_messages = canonical_assistant_messages(&parsed_output, state.tool_call_format)?;
 
@@ -752,20 +742,19 @@ async fn complete(
         model: req.model.clone(),
         created,
         prompt_tokens,
-        token_texts,
+        completion_tokens: output_token_count as u32,
         parsed_output,
     })
 }
 
 fn format_non_stream(cr: CompletionResult) -> Response {
-    let completion_tokens = cr.token_texts.len() as u32;
     let chunks = build_stream_chunks_from_parsed(&cr.id, &cr.model, cr.created, &cr.parsed_output);
     let response = accumulate_chunks(
         &cr.id,
         &cr.model,
         cr.created,
         cr.prompt_tokens,
-        completion_tokens,
+        cr.completion_tokens,
         &chunks,
     );
     Json(response).into_response()

@@ -10,7 +10,7 @@ recorded training output.
 <case>/
   settings.json        # optional fixture settings
   request_1.json       # request/expected-token/expected-response envelope
-  request_1.txt        # decode(input_tokens ++ output_tokens)
+  request_1.txt        # decode(input_tokens ++ sglang_response.output_ids)
   request_2.json       # optional next turn in the same group
   request_2.txt
   training.json        # expected /group/<case>/v1/training/sequences response
@@ -23,16 +23,22 @@ recorded training output.
   "request": { "...OpenAI chat completion request..." },
   "response": { "...expected Turnstile chat completion response..." },
   "input_tokens": [1, 2, 3],
-  "output_tokens": [4, 5],
-  "output_logprobs": [-0.1, -0.2],
-  "routed_experts": "..." // optional, when routed-expert capture is enabled
+  "sglang_response": {
+    "text": "...backend text...",
+    "output_ids": [4, 5],
+    "meta_info": {
+      "weight_version": "default",
+      "output_token_logprobs": [[-0.1, 4, null], [-0.2, 5, null]],
+      "routed_experts": "..." // optional, when routed-expert capture is enabled
+    }
+  }
 }
 ```
 
 The fixture test sends each `request_N.json` in numeric order. The mocked
 backend asserts that Turnstile sent exactly `input_tokens`, responds with
-`output_tokens` and `output_logprobs`, then the test compares Turnstile's chat
-completion response to `response`.
+the full `sglang_response`, then the test compares Turnstile's chat completion
+response to `response`.
 
 ## Settings
 
@@ -46,7 +52,7 @@ completion response to `response`.
 
 When `return_routed_experts` is true, the regenerator sends
 `return_routed_experts: true` to sglang and records the returned
-`meta_info.routed_experts` string in each request envelope. The fixture replay
+`meta_info.routed_experts` string inside `sglang_response`. The fixture replay
 test also starts Turnstile with routed-expert capture enabled for that case and
 expects the recorded routed experts in `training.json`.
 

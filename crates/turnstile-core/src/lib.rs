@@ -608,10 +608,7 @@ mod tests {
         request: serde_json::Value,
         response: serde_json::Value,
         input_tokens: Vec<u32>,
-        output_tokens: Vec<u32>,
-        output_logprobs: Vec<f64>,
-        #[serde(default)]
-        routed_experts: Option<String>,
+        sglang_response: serde_json::Value,
     }
 
     struct LoadedRequestFixture {
@@ -624,10 +621,8 @@ mod tests {
     struct ExpectedBackendCall {
         label: String,
         input_tokens: Vec<u32>,
-        output_tokens: Vec<u32>,
-        output_logprobs: Vec<f64>,
+        sglang_response: GenerateResponse,
         return_routed_experts: bool,
-        routed_experts: Option<String>,
     }
 
     struct FixtureBackend {
@@ -713,36 +708,39 @@ mod tests {
                     ));
                 }
 
-                if call.output_tokens.len() != call.output_logprobs.len() {
-                    let msg = format!(
-                        "\n  fixture: {}\n    output_tokens has {} items but output_logprobs has {}",
-                        call.label,
-                        call.output_tokens.len(),
-                        call.output_logprobs.len(),
-                    );
-                    self.failures
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(msg.clone());
-                    return Err(AppError::Internal(msg));
-                }
-
-                let output_token_logprobs = call
-                    .output_tokens
-                    .iter()
-                    .zip(call.output_logprobs.iter())
-                    .map(|(&token_id, &logprob)| (logprob, token_id, None))
-                    .collect();
-
-                Ok(GenerateResponse {
-                    output_ids: call.output_tokens,
-                    meta_info: MetaInfo {
-                        output_token_logprobs,
-                        routed_experts: call.routed_experts,
-                    },
-                })
+                Ok(call.sglang_response)
             })
         }
+    }
+
+    fn fixture_sglang_response(
+        case: &str,
+        name: &str,
+        fixture: &RequestFixture,
+    ) -> GenerateResponse {
+        serde_json::from_value(fixture.sglang_response.clone())
+            .unwrap_or_else(|e| panic!("[{case}/{name}] parsing sglang_response: {e}"))
+    }
+
+    fn fixture_output_logprobs(case: &str, name: &str, response: &GenerateResponse) -> Vec<f64> {
+        assert_eq!(
+            response.output_ids.len(),
+            response.meta_info.output_token_logprobs.len(),
+            "[{case}/{name}] sglang_response output_ids and output_token_logprobs length mismatch"
+        );
+
+        response
+            .output_ids
+            .iter()
+            .zip(response.meta_info.output_token_logprobs.iter())
+            .map(|(&output_id, (logprob, logprob_token_id, _))| {
+                assert_eq!(
+                    output_id, *logprob_token_id,
+                    "[{case}/{name}] sglang_response output_token_logprobs token id does not match output_ids"
+                );
+                *logprob
+            })
+            .collect()
     }
 
     fn model_config_for_model(model: &str) -> &'static ModelConfig {
@@ -872,19 +870,16 @@ mod tests {
                     "[{case}/{}] all requests in a fixture case must use the same model",
                     turn.name
                 );
-                assert_eq!(
-                    turn.fixture.output_tokens.len(),
-                    turn.fixture.output_logprobs.len(),
-                    "[{case}/{}] output_tokens and output_logprobs length mismatch",
-                    turn.name
-                );
+                let sglang_response = fixture_sglang_response(&case, &turn.name, &turn.fixture);
+                fixture_output_logprobs(&case, &turn.name, &sglang_response);
                 if settings.return_routed_experts {
                     assert!(
-                        turn.fixture
+                        sglang_response
+                            .meta_info
                             .routed_experts
                             .as_ref()
                             .is_some_and(|s| !s.is_empty()),
-                        "[{case}/{}] settings.json enables return_routed_experts, but fixture has no routed_experts",
+                        "[{case}/{}] settings.json enables return_routed_experts, but fixture sglang_response has no routed_experts",
                         turn.name
                     );
                 }
@@ -892,13 +887,14 @@ mod tests {
 
             let backend_calls = turns
                 .iter()
-                .map(|turn| ExpectedBackendCall {
-                    label: format!("{case}/{}", turn.name),
-                    input_tokens: turn.fixture.input_tokens.clone(),
-                    output_tokens: turn.fixture.output_tokens.clone(),
-                    output_logprobs: turn.fixture.output_logprobs.clone(),
-                    return_routed_experts: settings.return_routed_experts,
-                    routed_experts: turn.fixture.routed_experts.clone(),
+                .map(|turn| {
+                    let sglang_response = fixture_sglang_response(&case, &turn.name, &turn.fixture);
+                    ExpectedBackendCall {
+                        label: format!("{case}/{}", turn.name),
+                        input_tokens: turn.fixture.input_tokens.clone(),
+                        sglang_response,
+                        return_routed_experts: settings.return_routed_experts,
+                    }
                 })
                 .collect();
             let backend = Arc::new(FixtureBackend::new(backend_calls));
@@ -906,8 +902,9 @@ mod tests {
                 load_model_with_options(&model, backend.clone(), settings.return_routed_experts);
 
             for turn in &turns {
+                let sglang_response = fixture_sglang_response(&case, &turn.name, &turn.fixture);
                 let mut combined = turn.fixture.input_tokens.clone();
-                combined.extend_from_slice(&turn.fixture.output_tokens);
+                combined.extend_from_slice(&sglang_response.output_ids);
                 let decoded = state
                     .tokenizer
                     .decode(&combined, false)

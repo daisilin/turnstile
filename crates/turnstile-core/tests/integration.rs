@@ -82,10 +82,12 @@ impl Backend for MockBackend {
             let routed_experts = self.routed_experts.lock().unwrap().pop_front().flatten();
 
             Ok(GenerateResponse {
+                text: Some(text),
                 output_ids,
                 meta_info: MetaInfo {
                     output_token_logprobs: logprobs,
                     routed_experts,
+                    weight_version: None,
                 },
             })
         })

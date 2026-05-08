@@ -332,42 +332,124 @@
     77091,
     198
   ],
-  "output_tokens": [
-    785,
-    9104,
-    304,
-    5836,
-    12879,
-    374,
-    220,
-    16,
-    23,
-    12348,
-    61347,
-    448,
-    30249,
-    4577,
-    4682,
-    13,
-    151645
-  ],
-  "output_logprobs": [
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1
-  ]
+  "sglang_response": {
+    "text": "The weather in San Francisco is 18 degrees Celsius with foggy conditions.",
+    "output_ids": [
+      785,
+      9104,
+      304,
+      5836,
+      12879,
+      374,
+      220,
+      16,
+      23,
+      12348,
+      61347,
+      448,
+      30249,
+      4577,
+      4682,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-tool_call_with_dict_args-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 254,
+      "completion_tokens": 17,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          785,
+          null
+        ],
+        [
+          -0.1,
+          9104,
+          null
+        ],
+        [
+          -0.1,
+          304,
+          null
+        ],
+        [
+          -0.1,
+          5836,
+          null
+        ],
+        [
+          -0.1,
+          12879,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          16,
+          null
+        ],
+        [
+          -0.1,
+          23,
+          null
+        ],
+        [
+          -0.1,
+          12348,
+          null
+        ],
+        [
+          -0.1,
+          61347,
+          null
+        ],
+        [
+          -0.1,
+          448,
+          null
+        ],
+        [
+          -0.1,
+          30249,
+          null
+        ],
+        [
+          -0.1,
+          4577,
+          null
+        ],
+        [
+          -0.1,
+          4682,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
 }

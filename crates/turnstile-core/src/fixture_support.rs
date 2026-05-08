@@ -45,10 +45,7 @@ pub struct RequestFixture {
     pub request: serde_json::Value,
     pub response: serde_json::Value,
     pub input_tokens: Vec<u32>,
-    pub output_tokens: Vec<u32>,
-    pub output_logprobs: Vec<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub routed_experts: Option<String>,
+    pub sglang_response: serde_json::Value,
 }
 
 struct NoopBackend;
@@ -167,32 +164,62 @@ pub fn expected_response(
     .map_err(|e| format!("response serialization error: {e}"))
 }
 
+pub fn parse_sglang_response(fixture: &RequestFixture) -> GenerateResponse {
+    serde_json::from_value(fixture.sglang_response.clone())
+        .unwrap_or_else(|e| panic!("fixture sglang_response should match GenerateResponse: {e}"))
+}
+
+pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
+    assert_eq!(
+        response.output_ids.len(),
+        response.meta_info.output_token_logprobs.len(),
+        "sglang_response output_ids and output_token_logprobs length mismatch"
+    );
+
+    response
+        .output_ids
+        .iter()
+        .zip(response.meta_info.output_token_logprobs.iter())
+        .map(|(&output_id, (logprob, logprob_token_id, _))| {
+            assert_eq!(
+                output_id, *logprob_token_id,
+                "sglang_response output_token_logprobs token id does not match output_ids"
+            );
+            *logprob
+        })
+        .collect()
+}
+
 fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence {
+    let response = parse_sglang_response(fixture);
+    let output_logprobs = output_logprobs_for_response(&response);
     let input_len = fixture.input_tokens.len();
-    let output_len = fixture.output_tokens.len();
+    let output_len = response.output_ids.len();
     let mut tokens = Vec::with_capacity(input_len + output_len);
     tokens.extend_from_slice(&fixture.input_tokens);
-    tokens.extend_from_slice(&fixture.output_tokens);
+    tokens.extend_from_slice(&response.output_ids);
     let mut logprobs = vec![0.0; input_len];
-    logprobs.extend_from_slice(&fixture.output_logprobs);
+    logprobs.extend_from_slice(&output_logprobs);
     let mut mask = vec![false; input_len];
     mask.extend(std::iter::repeat_n(true, output_len));
     training::TrainingSequence {
         tokens,
         logprobs,
         mask,
-        routed_experts: fixture.routed_experts.clone(),
+        routed_experts: response.meta_info.routed_experts,
     }
 }
 
 fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
     let mut sequences: Vec<training::TrainingSequence> = Vec::new();
     for fixture in fixtures {
+        let response = parse_sglang_response(fixture);
+        let output_logprobs = output_logprobs_for_response(&response);
         let merge_idx = sequences.iter().position(|previous| {
             fixture.input_tokens.starts_with(&previous.tokens)
                 && fixture_routed_experts_extend_previous(
                     previous.routed_experts.as_deref(),
-                    fixture.routed_experts.as_deref(),
+                    response.meta_info.routed_experts.as_deref(),
                 )
         });
         if let Some(idx) = merge_idx {
@@ -206,14 +233,12 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
             previous
                 .mask
                 .extend(std::iter::repeat_n(false, new_input.len()));
-            previous.tokens.extend_from_slice(&fixture.output_tokens);
-            previous
-                .logprobs
-                .extend_from_slice(&fixture.output_logprobs);
+            previous.tokens.extend_from_slice(&response.output_ids);
+            previous.logprobs.extend_from_slice(&output_logprobs);
             previous
                 .mask
-                .extend(std::iter::repeat_n(true, fixture.output_tokens.len()));
-            previous.routed_experts = fixture.routed_experts.clone();
+                .extend(std::iter::repeat_n(true, response.output_ids.len()));
+            previous.routed_experts = response.meta_info.routed_experts;
         } else {
             sequences.push(sequence_for_fixture(fixture));
         }

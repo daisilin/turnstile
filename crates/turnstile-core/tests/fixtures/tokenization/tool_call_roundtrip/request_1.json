@@ -302,42 +302,124 @@
     77091,
     198
   ],
-  "output_tokens": [
-    4792,
-    594,
-    2244,
-    311,
-    6723,
-    0,
-    3155,
-    498,
-    614,
-    894,
-    1008,
-    4755,
-    911,
-    279,
-    9104,
-    30,
-    151645
-  ],
-  "output_logprobs": [
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1
-  ]
+  "sglang_response": {
+    "text": "That's great to hear! Do you have any other questions about the weather?",
+    "output_ids": [
+      4792,
+      594,
+      2244,
+      311,
+      6723,
+      0,
+      3155,
+      498,
+      614,
+      894,
+      1008,
+      4755,
+      911,
+      279,
+      9104,
+      30,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-tool_call_roundtrip-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 224,
+      "completion_tokens": 17,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          4792,
+          null
+        ],
+        [
+          -0.1,
+          594,
+          null
+        ],
+        [
+          -0.1,
+          2244,
+          null
+        ],
+        [
+          -0.1,
+          311,
+          null
+        ],
+        [
+          -0.1,
+          6723,
+          null
+        ],
+        [
+          -0.1,
+          0,
+          null
+        ],
+        [
+          -0.1,
+          3155,
+          null
+        ],
+        [
+          -0.1,
+          498,
+          null
+        ],
+        [
+          -0.1,
+          614,
+          null
+        ],
+        [
+          -0.1,
+          894,
+          null
+        ],
+        [
+          -0.1,
+          1008,
+          null
+        ],
+        [
+          -0.1,
+          4755,
+          null
+        ],
+        [
+          -0.1,
+          911,
+          null
+        ],
+        [
+          -0.1,
+          279,
+          null
+        ],
+        [
+          -0.1,
+          9104,
+          null
+        ],
+        [
+          -0.1,
+          30,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
 }

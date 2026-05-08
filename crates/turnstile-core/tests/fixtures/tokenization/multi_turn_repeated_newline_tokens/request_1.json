@@ -67,32 +67,94 @@
     77091,
     198
   ],
-  "output_tokens": [
-    6033,
-    374,
-    825,
-    198,
-    198,
-    198,
-    198,
-    198,
-    6028,
-    1894,
-    13,
-    151645
-  ],
-  "output_logprobs": [
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1
-  ]
+  "sglang_response": {
+    "text": "Red is one\n\n\n\n\n primary color.",
+    "output_ids": [
+      6033,
+      374,
+      825,
+      198,
+      198,
+      198,
+      198,
+      198,
+      6028,
+      1894,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-multi_turn_repeated_newline_tokens-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 34,
+      "completion_tokens": 12,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          6033,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          825,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          6028,
+          null
+        ],
+        [
+          -0.1,
+          1894,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
 }

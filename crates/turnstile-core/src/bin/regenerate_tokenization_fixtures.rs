@@ -1,7 +1,8 @@
 use async_openai::types::chat::CreateChatCompletionRequest;
 use turnstile_core::fixture_support::{
     RequestFixture, decode_tokens, expected_response, fixtures_dir, generate_request_for_chat,
-    load_fixture_settings, model_config_for_model, render_prompt_and_tokens, training_json,
+    load_fixture_settings, model_config_for_model, output_logprobs_for_response,
+    render_prompt_and_tokens, training_json,
 };
 use turnstile_core::sglang::GenerateResponse;
 
@@ -131,50 +132,30 @@ async fn main() {
                 "[{case}/{name}] /generate returned {}",
                 generate_resp.status()
             );
-            let generate_body: GenerateResponse = generate_resp
+            let generate_value: serde_json::Value = generate_resp
                 .json()
                 .await
                 .unwrap_or_else(|e| panic!("[{case}/{name}] parsing /generate response: {e}"));
-            let output_logprobs: Vec<f64> = generate_body
-                .meta_info
-                .output_token_logprobs
-                .iter()
-                .zip(generate_body.output_ids.iter())
-                .map(|((logprob, token_id, _), expected_token_id)| {
-                    assert_eq!(
-                        token_id, expected_token_id,
-                        "[{case}/{name}] logprob token id does not match output_ids"
-                    );
-                    *logprob
-                })
-                .collect();
-            assert_eq!(
-                output_logprobs.len(),
-                generate_body.output_ids.len(),
-                "[{case}/{name}] output token/logprob length mismatch"
-            );
+            let generate_body: GenerateResponse = serde_json::from_value(generate_value.clone())
+                .unwrap_or_else(|e| panic!("[{case}/{name}] validating /generate response: {e}"));
+            output_logprobs_for_response(&generate_body);
 
             fixture.input_tokens = input_tokens;
-            fixture.output_tokens = generate_body.output_ids;
-            fixture.output_logprobs = output_logprobs;
-            fixture.routed_experts = generate_body.meta_info.routed_experts;
             if settings.return_routed_experts {
                 assert!(
-                    fixture
+                    generate_body
+                        .meta_info
                         .routed_experts
                         .as_ref()
                         .is_some_and(|s| !s.is_empty()),
                     "[{case}/{name}] expected non-empty routed_experts because settings.json enables return_routed_experts"
                 );
             }
-            fixture.response = expected_response(
-                &case,
-                number,
-                &req,
-                &fixture.input_tokens,
-                &fixture.output_tokens,
-            )
-            .unwrap_or_else(|e| panic!("[{case}/{name}] building expected response: {e}"));
+            let output_ids = generate_body.output_ids.clone();
+            fixture.sglang_response = generate_value;
+            fixture.response =
+                expected_response(&case, number, &req, &fixture.input_tokens, &output_ids)
+                    .unwrap_or_else(|e| panic!("[{case}/{name}] building expected response: {e}"));
 
             std::fs::write(
                 &path,
@@ -182,7 +163,7 @@ async fn main() {
             )
             .unwrap_or_else(|e| panic!("[{case}/{name}] writing {}: {e}", path.display()));
             let mut combined = fixture.input_tokens.clone();
-            combined.extend_from_slice(&fixture.output_tokens);
+            combined.extend_from_slice(&output_ids);
             let decoded = decode_tokens(&req.model, &combined, false)
                 .unwrap_or_else(|e| panic!("[{case}/{name}] decoding combined tokens: {e}"));
             std::fs::write(case_dir.join(format!("{name}.txt")), decoded).unwrap_or_else(|e| {

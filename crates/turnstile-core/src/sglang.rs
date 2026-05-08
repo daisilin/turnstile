@@ -107,25 +107,33 @@ mod tests {
     fn meta_info_deserializes_routed_experts() {
         let json = serde_json::json!({
             "output_token_logprobs": [[-0.1, 123, null]],
-            "routed_experts": "AQAAAAIAAAA="
+            "routed_experts": "AQAAAAIAAAA=",
+            "weight_version": "2"
         });
         let meta: MetaInfo = serde_json::from_value(json).unwrap();
 
         assert_eq!(meta.routed_experts.as_deref(), Some("AQAAAAIAAAA="));
+        assert_eq!(meta.weight_version.as_deref(), Some("2"));
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct GenerateResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub output_ids: Vec<u32>,
     pub meta_info: MetaInfo,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MetaInfo {
     // Per-token (logprob, token_id, token_text) tuples.
     // https://github.com/sgl-project/sglang/blob/v0.5.10.post1/python/sglang/srt/managers/tokenizer_manager.py#L1862-L1880
     pub output_token_logprobs: Vec<(f64, u32, Option<serde_json::Value>)>,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub routed_experts: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_version: Option<String>,
 }

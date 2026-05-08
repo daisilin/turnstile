@@ -61,28 +61,82 @@
     77091,
     198
   ],
-  "output_tokens": [
-    17,
-    10,
-    17,
-    374,
-    6144,
-    311,
-    220,
-    19,
-    13,
-    151645
-  ],
-  "output_logprobs": [
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1,
-    -0.1
-  ]
+  "sglang_response": {
+    "text": "2+2 is equal to 4.",
+    "output_ids": [
+      17,
+      10,
+      17,
+      374,
+      6144,
+      311,
+      220,
+      19,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-system_and_user-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 26,
+      "completion_tokens": 10,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          17,
+          null
+        ],
+        [
+          -0.1,
+          10,
+          null
+        ],
+        [
+          -0.1,
+          17,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          6144,
+          null
+        ],
+        [
+          -0.1,
+          311,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          19,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
 }

@@ -2,6 +2,7 @@ use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde::Serialize;
 
 use crate::conversation::{Conversation, ConversationSegment, ConversationStore};
+use crate::routed_experts;
 use crate::{AppState, GroupId};
 
 /// A contiguous training sequence spanning one stored conversation.
@@ -26,7 +27,7 @@ pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> Train
 
 fn build_training_sequence_with_routed_experts(
     segments: &[ConversationSegment],
-    routed_experts: Option<&str>,
+    routed_expert_ids: Option<&[i32]>,
 ) -> TrainingSequence {
     let token_len: usize = segments
         .iter()
@@ -70,7 +71,7 @@ fn build_training_sequence_with_routed_experts(
         tokens,
         logprobs,
         mask,
-        routed_experts: routed_experts.map(str::to_string),
+        routed_experts: routed_expert_ids.map(routed_experts::encode),
     }
 }
 
@@ -308,14 +309,14 @@ mod tests {
                 output_messages: CanonicalChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
-                routed_experts: Some("first-routing".into()),
+                routed_experts: Some(vec![1, 2]),
                 timestamp: 0,
             },
         );
 
         let seqs = sequences_for_group(&store, "a");
         assert_eq!(seqs.len(), 1);
-        assert_eq!(seqs[0].routed_experts.as_deref(), Some("first-routing"));
+        assert_eq!(seqs[0].routed_experts.as_deref(), Some("AQAAAAIAAAA="));
     }
 
     #[test]
@@ -334,7 +335,7 @@ mod tests {
                 output_messages: CanonicalChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
-                routed_experts: Some("first-routing".into()),
+                routed_experts: Some(vec![1, 2]),
                 timestamp: 0,
             },
         );
@@ -346,14 +347,14 @@ mod tests {
                 output_messages: CanonicalChatMessages::default(),
                 output_tokens: vec![5],
                 logprobs: vec![-0.5],
-                routed_experts: Some("latest-routing".into()),
+                routed_experts: Some(vec![1, 2, 3]),
                 timestamp: 1,
             },
         ));
 
         let seqs = sequences_for_group(&store, "a");
         assert_eq!(seqs.len(), 1);
-        assert_eq!(seqs[0].routed_experts.as_deref(), Some("latest-routing"));
+        assert_eq!(seqs[0].routed_experts.as_deref(), Some("AQAAAAIAAAADAAAA"));
     }
 
     #[test]

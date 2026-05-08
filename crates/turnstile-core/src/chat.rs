@@ -22,9 +22,10 @@ use crate::conversation::{
 };
 use crate::error::AppError;
 use crate::output::{ToolCallFormat, parse_tool_calls};
+use crate::routed_experts::RoutedExperts;
 use crate::sglang::{GenerateRequest, SamplingParams};
 use crate::tool_calls::ParsedOutput;
-use crate::{AppState, GroupId};
+use crate::{AppState, GroupId, routed_experts};
 
 #[derive(Serialize)]
 struct RequestLogEntry {
@@ -179,7 +180,7 @@ struct BackendResult {
     input_ids: Vec<u32>,
     output_ids: Vec<u32>,
     logprobs: Vec<f64>,
-    routed_experts: Option<String>,
+    routed_experts: Option<RoutedExperts>,
     rendered_prompt: String,
     pending_turn: PendingConversationTurn,
 }
@@ -492,7 +493,12 @@ async fn call_backend(
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);
 
     let output_ids = gen_data.output_ids;
-    let routed_experts = gen_data.meta_info.routed_experts;
+    let routed_experts = gen_data
+        .meta_info
+        .routed_experts
+        .as_deref()
+        .map(routed_experts::decode)
+        .transpose()?;
     let logprobs: Vec<f64> = gen_data
         .meta_info
         .output_token_logprobs

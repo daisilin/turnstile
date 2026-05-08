@@ -2278,6 +2278,7 @@ version = "0.1.0"
 dependencies = [
  "async-openai",
  "axum",
+ "base64 0.22.1",
  "hf-hub",
  "minijinja",
  "reqwest",

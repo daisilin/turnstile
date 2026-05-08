@@ -2,6 +2,7 @@ use async_openai::types::chat::ChatCompletionRequestMessage;
 use serde_json::Value;
 
 use crate::output::ToolCallFormat;
+use crate::routed_experts::{self, RoutedExperts};
 
 /// OpenAI chat messages after local canonicalization for prefix matching.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,7 +65,7 @@ pub(crate) struct Conversation {
     pub(crate) model: String,
     pub(crate) tools: Option<Value>,
     pub(crate) tool_call_format: ToolCallFormat,
-    pub(crate) routed_experts: Option<String>,
+    pub(crate) routed_experts: Option<RoutedExperts>,
     pub(crate) created_at: u64,
     pub(crate) updated_at: u64,
     pub(crate) segments: Vec<ConversationSegment>,
@@ -156,7 +157,7 @@ pub(crate) struct CompletedConversationTurn {
     pub(crate) output_messages: CanonicalChatMessages,
     pub(crate) output_tokens: Vec<u32>,
     pub(crate) logprobs: Vec<f64>,
-    pub(crate) routed_experts: Option<String>,
+    pub(crate) routed_experts: Option<RoutedExperts>,
     pub(crate) timestamp: u64,
 }
 
@@ -260,6 +261,14 @@ impl ConversationStore {
         else {
             return false;
         };
+
+        if !routed_experts::incoming_extends_previous(
+            conversation.routed_experts.as_deref(),
+            turn.routed_experts.as_deref(),
+        ) {
+            return false;
+        }
+
         let CompletedConversationTurn {
             input_messages,
             input_tokens,
@@ -609,6 +618,122 @@ mod tests {
                 )
                 .is_none()
         );
+    }
+
+    #[test]
+    fn append_accepts_routed_experts_when_incoming_extends_previous() {
+        let mut store = ConversationStore::default();
+        let id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "g".into(),
+                model: "model-a".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "hello")]),
+                input_tokens: vec![1],
+                output_messages: messages(vec![msg("assistant", "hi")]),
+                output_tokens: vec![2],
+                logprobs: vec![-0.2],
+                routed_experts: Some(vec![1, 2]),
+                timestamp: 10,
+            },
+        );
+
+        assert!(store.append_turn(
+            id,
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "again")]),
+                input_tokens: vec![3],
+                output_messages: messages(vec![msg("assistant", "done")]),
+                output_tokens: vec![4],
+                logprobs: vec![-0.4],
+                routed_experts: Some(vec![1, 2, 3]),
+                timestamp: 11,
+            },
+        ));
+
+        let conversation = &store.conversations()[0];
+        assert_eq!(conversation.routed_experts, Some(vec![1, 2, 3]));
+        assert_eq!(conversation.flattened_tokens(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn append_rejects_routed_experts_when_incoming_diverges_from_previous() {
+        let mut store = ConversationStore::default();
+        let id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "g".into(),
+                model: "model-a".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "hello")]),
+                input_tokens: vec![1],
+                output_messages: messages(vec![msg("assistant", "hi")]),
+                output_tokens: vec![2],
+                logprobs: vec![-0.2],
+                routed_experts: Some(vec![1, 2]),
+                timestamp: 10,
+            },
+        );
+        let before = store.conversations()[0].clone();
+
+        assert!(!store.append_turn(
+            id,
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "again")]),
+                input_tokens: vec![3],
+                output_messages: messages(vec![msg("assistant", "done")]),
+                output_tokens: vec![4],
+                logprobs: vec![-0.4],
+                routed_experts: Some(vec![9, 2, 3]),
+                timestamp: 11,
+            },
+        ));
+
+        assert_eq!(store.conversations()[0], before);
+    }
+
+    #[test]
+    fn append_keeps_existing_behavior_when_routed_experts_are_missing() {
+        let mut store = ConversationStore::default();
+        let id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "g".into(),
+                model: "model-a".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "hello")]),
+                input_tokens: vec![1],
+                output_messages: messages(vec![msg("assistant", "hi")]),
+                output_tokens: vec![2],
+                logprobs: vec![-0.2],
+                routed_experts: Some(vec![1, 2]),
+                timestamp: 10,
+            },
+        );
+
+        assert!(store.append_turn(
+            id,
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "again")]),
+                input_tokens: vec![3],
+                output_messages: messages(vec![msg("assistant", "done")]),
+                output_tokens: vec![4],
+                logprobs: vec![-0.4],
+                routed_experts: None,
+                timestamp: 11,
+            },
+        ));
+
+        let conversation = &store.conversations()[0];
+        assert_eq!(conversation.routed_experts, None);
+        assert_eq!(conversation.flattened_tokens(), vec![1, 2, 3, 4]);
     }
 
     #[test]

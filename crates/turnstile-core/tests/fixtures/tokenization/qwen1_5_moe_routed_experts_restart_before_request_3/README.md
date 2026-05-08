@@ -15,8 +15,8 @@ The intended router-data shape is:
 
 - `request_1.routed_experts` is a byte-prefix of `request_2.routed_experts`.
 - `request_2.routed_experts` is not a byte-prefix of `request_3.routed_experts`.
-- `training.json` stores the current Turnstile behavior: the collapsed token
-  sequence with the latest request's full routed-experts payload.
+- `training.json` stores two sequences: requests 1 and 2 merged, then request 3
+  as a full exploded conversation.
 
 This captures the cold-cache case where SGLang recomputes the prefix routing
 for request 3 instead of replaying the exact routed-expert trace observed in

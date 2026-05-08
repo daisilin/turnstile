@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 async-openai = { version = "0.36", default-features = false, features = ["chat-completion-types"] }
 axum = "0.8"
+base64 = "0.22"
 hf-hub = "0.4"
 minijinja = { version = "2", features = ["json", "preserve_order"] }
 reqwest = { version = "0.12", features = ["json"] }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{self, Backend};
 use crate::error::AppError;
+use crate::routed_experts;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{chat, load_model, training};
 
@@ -187,9 +188,13 @@ fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence 
 fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
     let mut sequences: Vec<training::TrainingSequence> = Vec::new();
     for fixture in fixtures {
-        let merge_idx = sequences
-            .iter()
-            .position(|previous| fixture.input_tokens.starts_with(&previous.tokens));
+        let merge_idx = sequences.iter().position(|previous| {
+            fixture.input_tokens.starts_with(&previous.tokens)
+                && fixture_routed_experts_extend_previous(
+                    previous.routed_experts.as_deref(),
+                    fixture.routed_experts.as_deref(),
+                )
+        });
         if let Some(idx) = merge_idx {
             let previous = &mut sequences[idx];
             let overlap_len = previous.tokens.len();
@@ -214,6 +219,17 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
         }
     }
     sequences
+}
+
+fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {
+    routed_experts::decode_to_ids(routed_experts)
+        .unwrap_or_else(|e| panic!("fixture routed_experts should decode as int32 ids: {e}"))
+}
+
+fn fixture_routed_experts_extend_previous(previous: Option<&str>, incoming: Option<&str>) -> bool {
+    let previous = previous.map(decode_fixture_routed_experts);
+    let incoming = incoming.map(decode_fixture_routed_experts);
+    routed_experts::incoming_extends_previous(previous.as_deref(), incoming.as_deref())
 }
 
 pub fn training_json(_case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {

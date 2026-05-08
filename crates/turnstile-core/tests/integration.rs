@@ -256,6 +256,144 @@ async fn training_sequences_include_routed_experts_when_enabled() {
 }
 
 #[tokio::test]
+async fn compatible_routed_experts_merge_into_single_sequence() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("Hello there!");
+    backend.enqueue_response("You're welcome!");
+    backend.enqueue_routed_experts(Some("AQAAAAIAAAA="));
+    backend.enqueue_routed_experts(Some("AQAAAAIAAAADAAAA"));
+
+    let (_handle, base_url) = start_server_with_routing(backend, true).await;
+
+    let group = "routed_merge_group";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
+
+    let body1 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 8
+    });
+    let resp1 = client
+        .post(&completion_url)
+        .json(&body1)
+        .send()
+        .await
+        .expect("turn 1 failed");
+    assert_eq!(resp1.status(), 200);
+    let data1: serde_json::Value = resp1.json().await.expect("invalid turn 1 json");
+    let assistant_text = data1["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in turn 1")
+        .to_string();
+
+    let body2 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "Thanks"}
+        ],
+        "max_tokens": 8
+    });
+    let resp2 = client
+        .post(&completion_url)
+        .json(&body2)
+        .send()
+        .await
+        .expect("turn 2 failed");
+    assert_eq!(resp2.status(), 200);
+
+    let sequences_url = format!("{base_url}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = data["sequences"].as_array().unwrap();
+
+    assert_eq!(sequences.len(), 1);
+    assert_eq!(sequences[0]["routed_experts"], "AQAAAAIAAAADAAAA");
+    assert!(sequences[0]["routed_experts"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn routed_experts_prefix_mismatch_explodes_into_new_sequence() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("Hello there!");
+    backend.enqueue_response("You're welcome!");
+    backend.enqueue_routed_experts(Some("AQAAAAIAAAA="));
+    backend.enqueue_routed_experts(Some("CQAAAAIAAAADAAAA"));
+
+    let (_handle, base_url) = start_server_with_routing(backend.clone(), true).await;
+
+    let group = "routed_explode_group";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
+
+    let body1 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 8
+    });
+    let resp1 = client
+        .post(&completion_url)
+        .json(&body1)
+        .send()
+        .await
+        .expect("turn 1 failed");
+    assert_eq!(resp1.status(), 200);
+    let data1: serde_json::Value = resp1.json().await.expect("invalid turn 1 json");
+    let assistant_text = data1["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in turn 1")
+        .to_string();
+
+    let body2 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "Thanks"}
+        ],
+        "max_tokens": 8
+    });
+    let resp2 = client
+        .post(&completion_url)
+        .json(&body2)
+        .send()
+        .await
+        .expect("turn 2 failed");
+    assert_eq!(resp2.status(), 200);
+
+    let backend_requests = backend.requests();
+    assert_eq!(backend_requests.len(), 2);
+
+    let sequences_url = format!("{base_url}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = data["sequences"].as_array().unwrap();
+
+    assert_eq!(sequences.len(), 2);
+    assert_eq!(sequences[0]["routed_experts"], "AQAAAAIAAAA=");
+    assert_eq!(sequences[1]["routed_experts"], "CQAAAAIAAAADAAAA");
+    assert!(sequences[1]["routed_experts"].as_str().is_some());
+
+    let second_tokens: Vec<u32> = serde_json::from_value(sequences[1]["tokens"].clone()).unwrap();
+    assert!(
+        second_tokens.starts_with(&backend_requests[1]),
+        "exploded sequence should start with the full second backend prompt"
+    );
+    assert_eq!(
+        second_tokens.len(),
+        backend_requests[1].len() + backend.encode("You're welcome!").len()
+    );
+}
+
+#[tokio::test]
 async fn streaming_chat_completion() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend).await;

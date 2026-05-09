@@ -958,3 +958,234 @@ async fn parallel_tool_calls_accepted() {
         resp.text().await.unwrap_or_default()
     );
 }
+
+mod cancelled_flush_repro {
+    use std::env;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use super::turnstile_url;
+
+    // Ignored diagnostic-only repro. Keep the SGLang control endpoint plumbing
+    // separate from the normal Turnstile e2e tests above.
+    struct TurnstileServer {
+        url: String,
+        backend_url: String,
+    }
+
+    impl TurnstileServer {
+        fn from_env() -> Self {
+            Self {
+                url: turnstile_url(),
+                backend_url: env::var("BACKEND_URL")
+                    .unwrap_or_else(|_| "http://localhost:30000".to_string()),
+            }
+        }
+
+        fn chat_completions_url(&self, group: &str) -> String {
+            format!("{}/group/{group}/v1/chat/completions", self.url)
+        }
+
+        fn backend_url(&self) -> &str {
+            &self.backend_url
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "diagnostic repro for cancelled Turnstile request blocking SGLang flush_cache"]
+    async fn repro_cancelled_turnstile_request_blocks_sglang_flush() {
+        let server = TurnstileServer::from_env();
+        let group = {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system time should be after unix epoch")
+                .as_nanos();
+            format!("cancel_flush_repro_{nanos}")
+        };
+        let client = reqwest::Client::new();
+
+        let flush_url = format!("{}/flush_cache", server.backend_url());
+        let pause_url = format!("{}/pause_generation", server.backend_url());
+        let continue_url = format!("{}/continue_generation", server.backend_url());
+
+        let baseline = client
+            .post(&flush_url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .expect("baseline SGLang flush_cache request failed");
+        let baseline_status = baseline.status();
+        let baseline_body = baseline.text().await.unwrap_or_default();
+        assert_eq!(
+            baseline_status, 200,
+            "baseline SGLang flush_cache should succeed before repro; status={baseline_status}, body={baseline_body}"
+        );
+
+        let completion_url = server.chat_completions_url(&group);
+        let completion_body = serde_json::json!({
+            "model": "Qwen/Qwen2.5-0.5B-Instruct",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a meticulous technical writer. Produce detailed, coherent long-form answers."
+                },
+                {
+                    "role": "user",
+                    "content": "Write a long multi-section operational guide for running a distributed inference service. Include sections for scheduling, caching, failure recovery, observability, incident response, capacity planning, rollout safety, and verification. Use detailed paragraphs in every section."
+                }
+            ],
+            "max_tokens": 2048,
+            "temperature": 0.8
+        });
+        let completion_client = client.clone();
+        let completion_task = tokio::spawn(async move {
+            completion_client
+                .post(completion_url)
+                .json(&completion_body)
+                .send()
+                .await
+        });
+
+        let generation_started_at = Instant::now();
+        let generation_start_deadline = Duration::from_secs(5);
+        let mut active_flush_status = None;
+        let mut active_flush_body = String::new();
+        while generation_started_at.elapsed() < generation_start_deadline {
+            let flush = client
+                .post(&flush_url)
+                .timeout(Duration::from_secs(1))
+                .send()
+                .await
+                .expect("SGLang flush_cache probe request failed");
+            let status = flush.status();
+            let body = flush.text().await.unwrap_or_default();
+            if status != 200 {
+                active_flush_status = Some(status);
+                active_flush_body = body;
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            active_flush_status.is_some(),
+            "SGLang never reported an active request before client abort; elapsed={:?}, last_probe_status=200 OK, last_probe_body={active_flush_body}",
+            generation_started_at.elapsed()
+        );
+
+        if completion_task.is_finished() {
+            let result = completion_task.await;
+            panic!("Turnstile generation finished before client abort; result={result:?}");
+        }
+        completion_task.abort();
+
+        let pause = client
+            .post(&pause_url)
+            .timeout(Duration::from_secs(5))
+            .json(&serde_json::json!({ "mode": "retract" }))
+            .send()
+            .await
+            .expect("SGLang pause_generation request failed");
+        let pause_status = pause.status();
+        let pause_body = pause.text().await.unwrap_or_default();
+        assert_eq!(
+            pause_status, 200,
+            "SGLang pause_generation should succeed; status={pause_status}, body={pause_body}"
+        );
+
+        let poll_started = Instant::now();
+        let poll_deadline = Duration::from_secs(8);
+        let mut last_flush_status = None;
+        let mut last_flush_body = String::new();
+        let mut blocked_after_pause = false;
+        let mut first_blocked_elapsed = None;
+        let mut flush_accepted_elapsed = None;
+        let mut flush_history = Vec::new();
+
+        while poll_started.elapsed() < poll_deadline {
+            let flush = match client
+                .post(&flush_url)
+                .timeout(Duration::from_secs(1))
+                .send()
+                .await
+            {
+                Ok(flush) => flush,
+                Err(err) => {
+                    last_flush_status = None;
+                    last_flush_body = format!("request error: {err}");
+                    flush_history.push(format!(
+                        "{:?}: request error: {err}",
+                        poll_started.elapsed()
+                    ));
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+            };
+            let status = flush.status();
+            let body = flush.text().await.unwrap_or_default();
+            last_flush_status = Some(status);
+            last_flush_body = body;
+            flush_history.push(format!(
+                "{:?}: status={}, body={}",
+                poll_started.elapsed(),
+                status,
+                last_flush_body
+            ));
+
+            if status == 200 {
+                flush_accepted_elapsed = Some(poll_started.elapsed());
+                break;
+            }
+
+            if !blocked_after_pause {
+                blocked_after_pause = true;
+                first_blocked_elapsed = Some(poll_started.elapsed());
+            }
+
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        match completion_task.await {
+            Err(err) if err.is_cancelled() => {}
+            other => panic!("Turnstile generation task was not cancelled by abort: {other:?}"),
+        }
+
+        let continue_generation = client
+            .post(&continue_url)
+            .timeout(Duration::from_secs(5))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .expect("SGLang continue_generation cleanup request failed");
+        let continue_status = continue_generation.status();
+        let continue_body = continue_generation.text().await.unwrap_or_default();
+        assert_eq!(
+            continue_status, 200,
+            "SGLang continue_generation cleanup should succeed; status={continue_status}, body={continue_body}"
+        );
+
+        eprintln!(
+            "flush_cache blocked after cancelled Turnstile request and retract pause; first_blocked_elapsed={:?}, flush_accepted_elapsed={:?}, last_status={}, last_body={}",
+            first_blocked_elapsed,
+            flush_accepted_elapsed,
+            last_flush_status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "none".to_string()),
+            last_flush_body
+        );
+
+        assert!(
+            blocked_after_pause,
+            "flush_cache never returned non-200 after cancelled Turnstile request and retract pause; repro not observed; elapsed={:?}, active_probe_status={}, active_probe_body={}, last_status={}, last_body={}, flush_history={:?}",
+            poll_started.elapsed(),
+            active_flush_status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "none".to_string()),
+            active_flush_body,
+            last_flush_status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "none".to_string()),
+            last_flush_body,
+            flush_history
+        );
+    }
+}

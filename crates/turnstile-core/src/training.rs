@@ -11,6 +11,8 @@ pub struct TrainingSequence {
     pub tokens: Vec<u32>,
     pub logprobs: Vec<f64>,
     pub mask: Vec<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub weight_versions: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routed_experts: Option<String>,
 }
@@ -22,12 +24,13 @@ pub struct TrainingSequencesResponse {
 
 #[cfg(test)]
 pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> TrainingSequence {
-    build_training_sequence_with_routed_experts(segments, None)
+    build_training_sequence_with_metadata(segments, None, &[])
 }
 
-fn build_training_sequence_with_routed_experts(
+fn build_training_sequence_with_metadata(
     segments: &[ConversationSegment],
     routed_expert_ids: Option<&[i32]>,
+    weight_versions: &[(usize, String)],
 ) -> TrainingSequence {
     let token_len: usize = segments
         .iter()
@@ -71,14 +74,16 @@ fn build_training_sequence_with_routed_experts(
         tokens,
         logprobs,
         mask,
+        weight_versions: weight_versions.to_vec(),
         routed_experts: routed_expert_ids.map(routed_experts::encode),
     }
 }
 
 fn build_training_sequence_for_conversation(conversation: &Conversation) -> TrainingSequence {
-    build_training_sequence_with_routed_experts(
+    build_training_sequence_with_metadata(
         &conversation.segments,
         conversation.routed_experts.as_deref(),
+        &conversation.weight_versions,
     )
 }
 
@@ -310,6 +315,7 @@ mod tests {
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
                 routed_experts: Some(vec![1, 2]),
+                weight_version: None,
                 timestamp: 0,
             },
         );
@@ -336,6 +342,7 @@ mod tests {
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
                 routed_experts: Some(vec![1, 2]),
+                weight_version: None,
                 timestamp: 0,
             },
         );
@@ -348,6 +355,7 @@ mod tests {
                 output_tokens: vec![5],
                 logprobs: vec![-0.5],
                 routed_experts: Some(vec![1, 2, 3]),
+                weight_version: None,
                 timestamp: 1,
             },
         ));
@@ -355,6 +363,49 @@ mod tests {
         let seqs = sequences_for_group(&store, "a");
         assert_eq!(seqs.len(), 1);
         assert_eq!(seqs[0].routed_experts.as_deref(), Some("AQAAAAIAAAADAAAA"));
+    }
+
+    #[test]
+    fn appended_turn_weight_versions_record_turn_start_offsets() {
+        let mut store = ConversationStore::default();
+        let id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "a".into(),
+                model: "test".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: CanonicalChatMessages::default(),
+                input_tokens: vec![1, 2],
+                output_messages: CanonicalChatMessages::default(),
+                output_tokens: vec![3],
+                logprobs: vec![-0.3],
+                routed_experts: None,
+                weight_version: Some("default".into()),
+                timestamp: 0,
+            },
+        );
+        assert!(store.append_turn(
+            id,
+            CompletedConversationTurn {
+                input_messages: CanonicalChatMessages::default(),
+                input_tokens: vec![4, 5],
+                output_messages: CanonicalChatMessages::default(),
+                output_tokens: vec![6],
+                logprobs: vec![-0.6],
+                routed_experts: None,
+                weight_version: Some("2".into()),
+                timestamp: 1,
+            },
+        ));
+
+        let seqs = sequences_for_group(&store, "a");
+        assert_eq!(seqs.len(), 1);
+        assert_eq!(
+            seqs[0].weight_versions,
+            vec![(0, "default".into()), (3, "2".into())]
+        );
     }
 
     #[test]

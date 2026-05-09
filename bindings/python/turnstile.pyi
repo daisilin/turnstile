@@ -19,6 +19,11 @@ class TrainingSequence:
         ...
 
     @property
+    def weight_versions(self) -> list[tuple[int, str]]:
+        """Token offsets where the backing SGLang weight version changes."""
+        ...
+
+    @property
     def routed_experts(self) -> str | None:
         """Base64-encoded SGLang MoE routing payload, when R3 capture is enabled."""
         ...

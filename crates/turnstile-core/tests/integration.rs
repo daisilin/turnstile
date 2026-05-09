@@ -12,6 +12,7 @@ struct MockBackend {
     tokenizer: Arc<tokenizers::Tokenizer>,
     responses: Mutex<VecDeque<String>>,
     routed_experts: Mutex<VecDeque<Option<String>>>,
+    weight_versions: Mutex<VecDeque<Option<String>>>,
     requests: Mutex<Vec<Vec<u32>>>,
     return_routed_experts_requests: Mutex<Vec<bool>>,
     default_response: String,
@@ -23,6 +24,7 @@ impl MockBackend {
             tokenizer,
             responses: Mutex::new(VecDeque::new()),
             routed_experts: Mutex::new(VecDeque::new()),
+            weight_versions: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Vec::new()),
             return_routed_experts_requests: Mutex::new(Vec::new()),
             default_response: default_response.to_string(),
@@ -38,6 +40,13 @@ impl MockBackend {
             .lock()
             .unwrap()
             .push_back(routed_experts.map(str::to_string));
+    }
+
+    fn enqueue_weight_version(&self, weight_version: Option<&str>) {
+        self.weight_versions
+            .lock()
+            .unwrap()
+            .push_back(weight_version.map(str::to_string));
     }
 
     fn encode(&self, text: &str) -> Vec<u32> {
@@ -80,6 +89,7 @@ impl Backend for MockBackend {
             let logprobs: Vec<(f64, u32, Option<serde_json::Value>)> =
                 output_ids.iter().map(|&id| (-0.1, id, None)).collect();
             let routed_experts = self.routed_experts.lock().unwrap().pop_front().flatten();
+            let weight_version = self.weight_versions.lock().unwrap().pop_front().flatten();
 
             Ok(GenerateResponse {
                 text: Some(text),
@@ -87,7 +97,7 @@ impl Backend for MockBackend {
                 meta_info: MetaInfo {
                     output_token_logprobs: logprobs,
                     routed_experts,
-                    weight_version: None,
+                    weight_version,
                 },
             })
         })
@@ -348,6 +358,72 @@ async fn compatible_routed_experts_merge_into_single_sequence() {
     assert_eq!(sequences.len(), 1);
     assert_eq!(sequences[0]["routed_experts"], "AQAAAAIAAAADAAAA");
     assert!(sequences[0]["routed_experts"].as_str().is_some());
+}
+
+#[tokio::test]
+async fn training_sequences_include_weight_version_offsets() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("Hello there!");
+    backend.enqueue_response("You're welcome!");
+    backend.enqueue_weight_version(Some("default"));
+    backend.enqueue_weight_version(Some("2"));
+
+    let (_handle, base_url) = start_server(backend.clone()).await;
+
+    let group = "weight_version_group";
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
+
+    let body1 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 8
+    });
+    let resp1 = client
+        .post(&completion_url)
+        .json(&body1)
+        .send()
+        .await
+        .expect("turn 1 failed");
+    assert_eq!(resp1.status(), 200);
+    let data1: serde_json::Value = resp1.json().await.expect("invalid turn 1 json");
+    let assistant_text = data1["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in turn 1")
+        .to_string();
+
+    let body2 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "Thanks"}
+        ],
+        "max_tokens": 8
+    });
+    let resp2 = client
+        .post(&completion_url)
+        .json(&body2)
+        .send()
+        .await
+        .expect("turn 2 failed");
+    assert_eq!(resp2.status(), 200);
+
+    let requests = backend.requests();
+    let second_turn_offset = requests[0].len() + backend.encode("Hello there!").len();
+
+    let sequences_url = format!("{base_url}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = data["sequences"].as_array().unwrap();
+    assert_eq!(sequences.len(), 1);
+    assert_eq!(
+        sequences[0]["weight_versions"],
+        serde_json::json!([[0, "default"], [second_turn_offset, "2"]])
+    );
 }
 
 #[tokio::test]

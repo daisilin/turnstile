@@ -40,6 +40,10 @@ backend asserts that Turnstile sent exactly `input_tokens`, responds with
 the full `sglang_response`, then the test compares Turnstile's chat completion
 response to `response`.
 
+`sglang_response.meta_info.weight_version` is recorded in `training.json` as
+`weight_versions`, a compact list of `[token_offset, version]` entries. The
+offset is the start of the turn in the flattened training sequence.
+
 ## Settings
 
 `settings.json` is optional. Missing settings default to off:

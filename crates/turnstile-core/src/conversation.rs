@@ -66,6 +66,7 @@ pub(crate) struct Conversation {
     pub(crate) tools: Option<Value>,
     pub(crate) tool_call_format: ToolCallFormat,
     pub(crate) routed_experts: Option<RoutedExperts>,
+    pub(crate) weight_versions: Vec<(usize, String)>,
     pub(crate) created_at: u64,
     pub(crate) updated_at: u64,
     pub(crate) segments: Vec<ConversationSegment>,
@@ -158,6 +159,7 @@ pub(crate) struct CompletedConversationTurn {
     pub(crate) output_tokens: Vec<u32>,
     pub(crate) logprobs: Vec<f64>,
     pub(crate) routed_experts: Option<RoutedExperts>,
+    pub(crate) weight_version: Option<String>,
     pub(crate) timestamp: u64,
 }
 
@@ -221,8 +223,12 @@ impl ConversationStore {
             output_tokens,
             logprobs,
             routed_experts,
+            weight_version,
             timestamp,
         } = turn;
+        let weight_versions = weight_version
+            .map(|version| vec![(0, version)])
+            .unwrap_or_default();
 
         self.conversations.push(Conversation {
             id,
@@ -231,6 +237,7 @@ impl ConversationStore {
             tools: metadata.tools,
             tool_call_format: metadata.tool_call_format,
             routed_experts,
+            weight_versions,
             created_at: timestamp,
             updated_at: timestamp,
             segments: vec![
@@ -276,11 +283,23 @@ impl ConversationStore {
             output_tokens,
             logprobs,
             routed_experts,
+            weight_version,
             timestamp,
         } = turn;
 
+        let weight_version_offset = conversation.flattened_tokens().len();
         conversation.updated_at = timestamp;
         conversation.routed_experts = routed_experts;
+        if let Some(weight_version) = weight_version
+            && conversation
+                .weight_versions
+                .last()
+                .is_none_or(|(_, previous)| previous != &weight_version)
+        {
+            conversation
+                .weight_versions
+                .push((weight_version_offset, weight_version));
+        }
         conversation.segments.push(ConversationSegment::Input {
             messages: input_messages,
             tokens: input_tokens,
@@ -322,6 +341,7 @@ impl ConversationStore {
                 output_tokens,
                 logprobs,
                 routed_experts: None,
+                weight_version: None,
                 timestamp,
             },
         )
@@ -348,6 +368,7 @@ impl ConversationStore {
                 output_tokens,
                 logprobs,
                 routed_experts: None,
+                weight_version: None,
                 timestamp,
             },
         )
@@ -637,6 +658,7 @@ mod tests {
                 output_tokens: vec![2],
                 logprobs: vec![-0.2],
                 routed_experts: Some(vec![1, 2]),
+                weight_version: None,
                 timestamp: 10,
             },
         );
@@ -650,6 +672,7 @@ mod tests {
                 output_tokens: vec![4],
                 logprobs: vec![-0.4],
                 routed_experts: Some(vec![1, 2, 3]),
+                weight_version: None,
                 timestamp: 11,
             },
         ));
@@ -676,6 +699,7 @@ mod tests {
                 output_tokens: vec![2],
                 logprobs: vec![-0.2],
                 routed_experts: Some(vec![1, 2]),
+                weight_version: None,
                 timestamp: 10,
             },
         );
@@ -690,6 +714,7 @@ mod tests {
                 output_tokens: vec![4],
                 logprobs: vec![-0.4],
                 routed_experts: Some(vec![9, 2, 3]),
+                weight_version: None,
                 timestamp: 11,
             },
         ));
@@ -714,6 +739,7 @@ mod tests {
                 output_tokens: vec![2],
                 logprobs: vec![-0.2],
                 routed_experts: Some(vec![1, 2]),
+                weight_version: None,
                 timestamp: 10,
             },
         );
@@ -727,6 +753,7 @@ mod tests {
                 output_tokens: vec![4],
                 logprobs: vec![-0.4],
                 routed_experts: None,
+                weight_version: None,
                 timestamp: 11,
             },
         ));

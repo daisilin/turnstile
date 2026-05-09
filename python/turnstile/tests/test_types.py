@@ -22,6 +22,7 @@ RUST_TO_PYTHON_TYPE = {
     "Vec<u32>": "list[int]",
     "Vec<f64>": "list[float]",
     "Vec<bool>": "list[bool]",
+    "Vec<(usize, String)>": "list[tuple[int, str]]",
     "Option<String>": "str | None",
     "Vec<TrainingSequence>": "list[turnstile.types.TrainingSequence]",
 }
@@ -52,7 +53,17 @@ class TestTrainingSequence:
         assert seq.tokens == [1, 2, 3, 4, 5]
         assert seq.logprobs == [-0.5, -1.2, -0.3]
         assert seq.mask == [False, False, True, True, True]
+        assert seq.weight_versions == []
         assert seq.routed_experts is None
+
+    def test_weight_versions(self):
+        seq = TrainingSequence(
+            tokens=[1, 2],
+            logprobs=[0.0, -0.1],
+            mask=[False, True],
+            weight_versions=[(0, "default"), (1, "2")],
+        )
+        assert seq.weight_versions == [(0, "default"), (1, "2")]
 
     def test_routed_experts(self):
         seq = TrainingSequence(

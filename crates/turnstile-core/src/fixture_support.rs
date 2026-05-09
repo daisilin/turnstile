@@ -190,6 +190,22 @@ pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
         .collect()
 }
 
+fn push_weight_version_marker(
+    weight_versions: &mut Vec<(usize, String)>,
+    offset: usize,
+    weight_version: Option<String>,
+) {
+    let Some(weight_version) = weight_version else {
+        return;
+    };
+    if weight_versions
+        .last()
+        .is_none_or(|(_, previous)| previous != &weight_version)
+    {
+        weight_versions.push((offset, weight_version));
+    }
+}
+
 fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence {
     let response = parse_sglang_response(fixture);
     let output_logprobs = output_logprobs_for_response(&response);
@@ -202,10 +218,17 @@ fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence 
     logprobs.extend_from_slice(&output_logprobs);
     let mut mask = vec![false; input_len];
     mask.extend(std::iter::repeat_n(true, output_len));
+    let mut weight_versions = Vec::new();
+    push_weight_version_marker(
+        &mut weight_versions,
+        0,
+        response.meta_info.weight_version.clone(),
+    );
     training::TrainingSequence {
         tokens,
         logprobs,
         mask,
+        weight_versions,
         routed_experts: response.meta_info.routed_experts,
     }
 }
@@ -226,6 +249,11 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
             let previous = &mut sequences[idx];
             let overlap_len = previous.tokens.len();
             let new_input = &fixture.input_tokens[overlap_len..];
+            push_weight_version_marker(
+                &mut previous.weight_versions,
+                overlap_len,
+                response.meta_info.weight_version.clone(),
+            );
             previous.tokens.extend_from_slice(new_input);
             previous
                 .logprobs

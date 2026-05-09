@@ -819,6 +819,12 @@
         true,
         true,
         true
+      ],
+      "weight_versions": [
+        [
+          0,
+          "default"
+        ]
       ]
     }
   ]

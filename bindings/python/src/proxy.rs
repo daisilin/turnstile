@@ -83,6 +83,7 @@ impl Proxy {
                 tokens: s.tokens,
                 logprobs: s.logprobs,
                 mask: s.mask,
+                weight_versions: s.weight_versions,
                 routed_experts: s.routed_experts,
             })
             .collect())

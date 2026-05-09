@@ -181,6 +181,7 @@ struct BackendResult {
     output_ids: Vec<u32>,
     logprobs: Vec<f64>,
     routed_experts: Option<RoutedExperts>,
+    weight_version: Option<String>,
     rendered_prompt: String,
     pending_turn: PendingConversationTurn,
 }
@@ -492,6 +493,7 @@ async fn call_backend(
     let backend_latency_ms = backend_start.elapsed().as_millis() as u64;
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);
 
+    let weight_version = gen_data.meta_info.weight_version.clone();
     let output_ids = gen_data.output_ids;
     let routed_experts = gen_data
         .meta_info
@@ -527,6 +529,7 @@ async fn call_backend(
         output_ids,
         logprobs,
         routed_experts,
+        weight_version,
         rendered_prompt,
         pending_turn,
     })
@@ -584,6 +587,7 @@ fn record_conversation_turn(
             output_tokens: result.output_ids.clone(),
             logprobs: result.logprobs.clone(),
             routed_experts: result.routed_experts.clone(),
+            weight_version: result.weight_version.clone(),
             timestamp,
         };
 

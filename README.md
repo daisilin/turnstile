@@ -81,6 +81,7 @@ with turnstile.Proxy(
         tokens   = seq.tokens     # list[int]
         mask     = seq.mask       # list[bool]  — True where the model generated
         logprobs = seq.logprobs   # list[float] — 0.0 at input positions
+        versions = seq.weight_versions  # list[tuple[int, str]]
 ```
 
 Strands ships an OpenAI model provider, so wiring an agent to Turnstile is a base-URL change and nothing else — the agent code is unchanged between an unmonitored run and a training run.
@@ -109,6 +110,7 @@ One schema for every backend and every trainer:
 - **`tokens`** — the full collapsed token sequence for the episode (or sequence segment).
 - **`mask`** — boolean per-token mask; `true` means model-generated (trainable).
 - **`logprobs`** — per-token log-probabilities; `0.0` at input positions, actual backend values at generated positions.
+- **`weight_versions`** — token offsets where SGLang reported a new backend weight version for the turn, e.g. `[[0, "default"], [41, "2"]]`.
 - **`routed_experts`** — optional base64-encoded SGLang MoE routing payload for R3 routing replay. Enable it with `TURNSTILE_RETURN_ROUTED_EXPERTS=true` or `turnstile.Proxy(..., return_routed_experts=True)`. Downstream training decodes it as int32 expert IDs and reshapes it with the model's `(num_layers, top_k)`.
 
 Framework-specific conversion (e.g. SLIME's expected layout) lives in client-side adapters, not in the proxy. The proxy stays small and generic.

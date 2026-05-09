@@ -61,6 +61,10 @@ impl Backend for NoopBackend {
             ))
         })
     }
+
+    fn abort_request<'a>(&'a self, _rid: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
 }
 
 fn noop_backend() -> Arc<dyn backend::Backend> {

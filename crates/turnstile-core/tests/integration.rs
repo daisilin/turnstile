@@ -3,6 +3,7 @@ use std::future::Future;
 use std::io::BufRead;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use turnstile_core::{
     AppError, Backend, GenerateRequest, GenerateResponse, MetaInfo, ServerConfig, ServerHandle,
@@ -102,6 +103,65 @@ impl Backend for MockBackend {
             })
         })
     }
+
+    fn abort_request<'a>(&'a self, _rid: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+}
+
+#[derive(Default)]
+struct CancellableSglangBackend {
+    started: tokio::sync::Notify,
+    aborted: tokio::sync::Notify,
+    generated_rids: Mutex<Vec<String>>,
+    aborted_rids: Mutex<Vec<String>>,
+}
+
+impl CancellableSglangBackend {
+    fn generated_rids(&self) -> Vec<String> {
+        self.generated_rids.lock().unwrap().clone()
+    }
+
+    fn aborted_rids(&self) -> Vec<String> {
+        self.aborted_rids.lock().unwrap().clone()
+    }
+}
+
+async fn start_cancellable_sglang_backend(
+    backend: Arc<CancellableSglangBackend>,
+) -> (tokio::task::JoinHandle<()>, String) {
+    async fn generate(
+        axum::extract::State(backend): axum::extract::State<Arc<CancellableSglangBackend>>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> axum::response::Response {
+        if let Some(rid) = body.get("rid").and_then(|rid| rid.as_str()) {
+            backend.generated_rids.lock().unwrap().push(rid.to_string());
+        }
+        backend.started.notify_one();
+        std::future::pending().await
+    }
+
+    async fn abort_request(
+        axum::extract::State(backend): axum::extract::State<Arc<CancellableSglangBackend>>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> axum::http::StatusCode {
+        if let Some(rid) = body.get("rid").and_then(|rid| rid.as_str()) {
+            backend.aborted_rids.lock().unwrap().push(rid.to_string());
+        }
+        backend.aborted.notify_one();
+        axum::http::StatusCode::OK
+    }
+
+    let app = axum::Router::new()
+        .route("/generate", axum::routing::post(generate))
+        .route("/abort_request", axum::routing::post(abort_request))
+        .with_state(backend);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (server, format!("http://{addr}"))
 }
 
 const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
@@ -141,6 +201,53 @@ fn parse_sse_data_lines(body: &str) -> Vec<String> {
         .map(|l| l.unwrap())
         .filter_map(|line| line.strip_prefix("data: ").map(|s| s.to_string()))
         .collect()
+}
+
+#[tokio::test]
+async fn client_disconnect_aborts_inflight_backend_request() {
+    let backend = Arc::new(CancellableSglangBackend::default());
+    let (backend_server, backend_url) = start_cancellable_sglang_backend(backend.clone()).await;
+    let config = ServerConfig {
+        backend_url,
+        model: MODEL.to_string(),
+        listen_addr: "127.0.0.1:0".to_string(),
+        return_routed_experts: false,
+    };
+    let mut handle = ServerHandle::new(config);
+    let addr = handle.start().await;
+    let url = format!("http://{addr}/group/cancel_test/v1/chat/completions");
+
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "model": MODEL,
+        "messages": [{"role": "user", "content": "write a long answer"}],
+        "max_tokens": 2048
+    });
+    let request_task = tokio::spawn(async move { client.post(url).json(&body).send().await });
+
+    tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
+        .await
+        .expect("backend generation did not start");
+    request_task.abort();
+    assert!(
+        request_task.await.is_err_and(|err| err.is_cancelled()),
+        "client request task should be cancelled"
+    );
+
+    tokio::time::timeout(Duration::from_secs(10), backend.aborted.notified())
+        .await
+        .expect("client disconnect did not abort backend request");
+
+    let generated_rids = backend.generated_rids();
+    let aborted_rids = backend.aborted_rids();
+    assert_eq!(generated_rids.len(), 1);
+    assert_eq!(
+        aborted_rids, generated_rids,
+        "Turnstile should abort the same SGLang rid it generated"
+    );
+
+    handle.stop().await;
+    backend_server.abort();
 }
 
 #[tokio::test]

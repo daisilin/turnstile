@@ -254,7 +254,7 @@ mod tests {
     const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
 
     fn dummy_backend() -> Arc<dyn backend::Backend> {
-        Arc::new(backend::HttpBackend {
+        Arc::new(backend::SglangBackend {
             client: reqwest::Client::new(),
             url: "http://localhost:30000".to_string(),
         })
@@ -710,6 +710,13 @@ mod tests {
 
                 Ok(call.sglang_response)
             })
+        }
+
+        fn abort_request<'a>(
+            &'a self,
+            _rid: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            Box::pin(async {})
         }
     }
 

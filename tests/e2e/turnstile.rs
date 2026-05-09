@@ -959,14 +959,14 @@ async fn parallel_tool_calls_accepted() {
     );
 }
 
-mod cancelled_flush_repro {
+mod cancelled_flush_regression {
     use std::env;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::turnstile_url;
 
-    // Ignored diagnostic-only repro. Keep the SGLang control endpoint plumbing
-    // separate from the normal Turnstile e2e tests above.
+    // Keep the SGLang control endpoint plumbing separate from the normal
+    // Turnstile e2e tests above.
     struct TurnstileServer {
         url: String,
         backend_url: String,
@@ -991,15 +991,15 @@ mod cancelled_flush_repro {
     }
 
     #[tokio::test]
-    #[ignore = "diagnostic repro for cancelled Turnstile request blocking SGLang flush_cache"]
-    async fn repro_cancelled_turnstile_request_blocks_sglang_flush() {
+    #[ignore = "uses backend-global flush_cache; run isolated from parallel e2e generation tests"]
+    async fn cancelled_turnstile_request_allows_sglang_flush_after_retract_pause() {
         let server = TurnstileServer::from_env();
         let group = {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .expect("system time should be after unix epoch")
                 .as_nanos();
-            format!("cancel_flush_repro_{nanos}")
+            format!("cancel_flush_regression_{nanos}")
         };
         let client = reqwest::Client::new();
 
@@ -1017,7 +1017,7 @@ mod cancelled_flush_repro {
         let baseline_body = baseline.text().await.unwrap_or_default();
         assert_eq!(
             baseline_status, 200,
-            "baseline SGLang flush_cache should succeed before repro; status={baseline_status}, body={baseline_body}"
+            "baseline SGLang flush_cache should succeed before cancellation regression; status={baseline_status}, body={baseline_body}"
         );
 
         let completion_url = server.chat_completions_url(&group);
@@ -1164,7 +1164,7 @@ mod cancelled_flush_repro {
         );
 
         eprintln!(
-            "flush_cache blocked after cancelled Turnstile request and retract pause; first_blocked_elapsed={:?}, flush_accepted_elapsed={:?}, last_status={}, last_body={}",
+            "flush_cache after cancelled Turnstile request and retract pause; blocked_after_pause={blocked_after_pause}, first_blocked_elapsed={:?}, flush_accepted_elapsed={:?}, last_status={}, last_body={}",
             first_blocked_elapsed,
             flush_accepted_elapsed,
             last_flush_status
@@ -1174,8 +1174,8 @@ mod cancelled_flush_repro {
         );
 
         assert!(
-            blocked_after_pause,
-            "flush_cache never returned non-200 after cancelled Turnstile request and retract pause; repro not observed; elapsed={:?}, active_probe_status={}, active_probe_body={}, last_status={}, last_body={}, flush_history={:?}",
+            flush_accepted_elapsed.is_some(),
+            "flush_cache did not recover after cancelled Turnstile request and retract pause; elapsed={:?}, active_probe_status={}, active_probe_body={}, last_status={}, last_body={}, flush_history={:?}",
             poll_started.elapsed(),
             active_flush_status
                 .map(|s| s.to_string())

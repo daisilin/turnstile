@@ -22,7 +22,7 @@ pub struct ServerHandle {
 
 impl ServerHandle {
     pub fn new(config: ServerConfig) -> Self {
-        let backend = Arc::new(backend::HttpBackend {
+        let backend = Arc::new(backend::SglangBackend {
             client: reqwest::Client::new(),
             url: config.backend_url.clone(),
         });

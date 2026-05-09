@@ -13,6 +13,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
+use std::sync::Arc;
 use tokio_stream::StreamExt;
 use tracing::Instrument;
 
@@ -184,6 +185,36 @@ struct BackendResult {
     weight_version: Option<String>,
     rendered_prompt: String,
     pending_turn: PendingConversationTurn,
+}
+
+struct BackendAbortOnDrop {
+    backend: Arc<dyn crate::backend::Backend>,
+    rid: Option<String>,
+}
+
+impl BackendAbortOnDrop {
+    fn new(backend: Arc<dyn crate::backend::Backend>, rid: String) -> Self {
+        Self {
+            backend,
+            rid: Some(rid),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.rid = None;
+    }
+}
+
+impl Drop for BackendAbortOnDrop {
+    fn drop(&mut self) {
+        let Some(rid) = self.rid.take() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        tokio::spawn(async move {
+            backend.abort_request(&rid).await;
+        });
+    }
 }
 
 fn openai_messages_to_values(
@@ -472,6 +503,7 @@ async fn call_backend(
         StopConfiguration::StringArray(v) => v,
     });
 
+    let backend_rid = format!("turnstile-{}", uuid::Uuid::new_v4());
     let gen_req = GenerateRequest {
         input_ids: input_ids.clone(),
         sampling_params: SamplingParams {
@@ -488,7 +520,12 @@ async fn call_backend(
 
     let backend_start = std::time::Instant::now();
 
-    let gen_data = state.backend.generate(&gen_req).await?;
+    let mut abort_on_drop =
+        BackendAbortOnDrop::new(Arc::clone(&state.backend), backend_rid.clone());
+    let gen_result =
+        crate::backend::with_request_rid(backend_rid, state.backend.generate(&gen_req)).await;
+    abort_on_drop.disarm();
+    let gen_data = gen_result?;
 
     let backend_latency_ms = backend_start.elapsed().as_millis() as u64;
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);

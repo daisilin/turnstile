@@ -4,32 +4,57 @@ use std::pin::Pin;
 use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse};
 
+tokio::task_local! {
+    static BACKEND_REQUEST_RID: String;
+}
+
 pub trait Backend: Send + Sync {
     fn generate<'a>(
         &'a self,
         req: &'a GenerateRequest,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>>;
+
+    fn abort_request<'a>(&'a self, rid: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-pub struct HttpBackend {
+pub struct SglangBackend {
     pub(crate) client: reqwest::Client,
     pub(crate) url: String,
+}
+
+pub(crate) async fn with_request_rid<T>(rid: String, future: impl Future<Output = T>) -> T {
+    BACKEND_REQUEST_RID.scope(rid, future).await
 }
 
 fn backend_error_body(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|_| serde_json::Value::String(body.to_string()))
 }
 
-impl Backend for HttpBackend {
+fn generate_request_body(req: &GenerateRequest) -> Result<serde_json::Value, AppError> {
+    let mut body = serde_json::to_value(req)
+        .map_err(|e| AppError::Internal(format!("backend request serialization failed: {e}")))?;
+    if let Ok(rid) = BACKEND_REQUEST_RID.try_with(Clone::clone) {
+        let Some(object) = body.as_object_mut() else {
+            return Err(AppError::Internal(
+                "backend request serialization produced a non-object".to_string(),
+            ));
+        };
+        object.insert("rid".to_string(), serde_json::Value::String(rid));
+    }
+    Ok(body)
+}
+
+impl Backend for SglangBackend {
     fn generate<'a>(
         &'a self,
         req: &'a GenerateRequest,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async move {
+            let body = generate_request_body(req)?;
             let resp = self
                 .client
                 .post(format!("{}/generate", self.url))
-                .json(req)
+                .json(&body)
                 .send()
                 .await
                 .map_err(|e| {
@@ -58,6 +83,38 @@ impl Backend for HttpBackend {
             resp.json().await.map_err(|e| {
                 AppError::BackendUnavailable(format!("backend response parse error: {e}"))
             })
+        })
+    }
+
+    fn abort_request<'a>(&'a self, rid: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let resp = self
+                .client
+                .post(format!("{}/abort_request", self.url))
+                .json(&serde_json::json!({
+                    "rid": rid,
+                    "abort_all": false,
+                }))
+                .send()
+                .await;
+
+            match resp {
+                Ok(resp) if !resp.status().is_success() => {
+                    tracing::warn!(
+                        status = %resp.status(),
+                        rid = %rid,
+                        "backend abort_request returned non-success status"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        rid = %rid,
+                        "backend abort_request failed"
+                    );
+                }
+            }
         })
     }
 }
@@ -94,7 +151,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let backend = HttpBackend {
+        let backend = SglangBackend {
             client: reqwest::Client::new(),
             url: format!("http://{addr}"),
         };

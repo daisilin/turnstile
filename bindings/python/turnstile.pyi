@@ -78,6 +78,10 @@ class Proxy:
         """Return merged training sequences for a group (in-process, no HTTP)."""
         ...
 
+    def create_group(self, max_trajectory_tokens: int | None = None) -> str:
+        """Create a group and return its generated ID."""
+        ...
+
     def clear_group(self, group_id: str) -> None:
         """Delete all recorded data for a group."""
         ...

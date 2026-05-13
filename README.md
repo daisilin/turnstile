@@ -65,9 +65,11 @@ with turnstile.Proxy(
     backend_url="http://localhost:30000",        # your sglang server
     model="Qwen/Qwen2.5-0.5B-Instruct",
 ) as proxy:
+    group_id = proxy.create_group(max_trajectory_tokens=4096)
+
     # Point any OpenAI-compatible orchestrator at proxy.addr.
     # group_id is supplied via the URL path: /group/<id>/v1/...
-    client = OpenAI(base_url=f"http://{proxy.addr}/group/episode-42/v1", api_key="-")
+    client = OpenAI(base_url=f"http://{proxy.addr}/group/{group_id}/v1", api_key="-")
 
     # ... run your agent against `client`; Turnstile captures every turn ...
     client.chat.completions.create(
@@ -76,16 +78,16 @@ with turnstile.Proxy(
     )
 
     # At the end of the episode, pull training data in-process.
-    for seq in proxy.get_training_sequences("episode-42"):
+    for seq in proxy.get_training_sequences(group_id):
         tokens   = seq.tokens     # list[int]
         mask     = seq.mask       # list[bool]  — True where the model generated
         logprobs = seq.logprobs   # list[float] — 0.0 at input positions
         versions = seq.weight_versions  # list[tuple[int, str]]
 ```
 
-Any orchestrator with a configurable base URL (Strands, OpenHands, raw OpenAI SDK, etc.) can point at Turnstile with a one-line config change — the agent code is unchanged between an unmonitored run and a training run.
+Any orchestrator with a configurable base URL (Strands, OpenHands, raw OpenAI SDK, etc.) can point at Turnstile with a one-line config change after creating a group for the run. The agent code is unchanged between an unmonitored run and a training run.
 
-Prefer a standalone server? Run `turnstile` as a service and talk to it over HTTP with the `turnstile` Python client, or any HTTP client — the API is just `GET /group/{id}/v1/training/sequences`.
+Prefer a standalone server? Run `turnstile` as a service, create a group with `POST /v1/create_group`, and talk to it over HTTP with the `turnstile` Python client or any HTTP client. Training data is fetched with `GET /group/{id}/v1/training/sequences`.
 
 ## Sequence construction
 

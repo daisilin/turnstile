@@ -5,7 +5,7 @@ import pytest
 import respx
 
 from turnstile.client import TurnstileClient
-from turnstile.types import TrainingSequence, TrainingSequencesResponse
+from turnstile.types import CreateGroupResponse, TrainingSequence, TrainingSequencesResponse
 
 
 class TestHealth:
@@ -110,6 +110,54 @@ class TestGetTrainingSequences:
         client = TurnstileClient(base_url="http://localhost:8080")
         with pytest.raises(httpx.HTTPStatusError):
             client.get_training_sequences("bad..id")
+
+
+class TestCreateGroup:
+    @respx.mock
+    def test_create_group(self):
+        respx.post("http://localhost:8080/v1/create_group").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "group_id": "4f4ff8db-f05f-47a5-af43-73824f60a071",
+                    "max_trajectory_tokens": 4096,
+                },
+            )
+        )
+        client = TurnstileClient(base_url="http://localhost:8080")
+
+        result = client.create_group(max_trajectory_tokens=4096)
+
+        assert result == CreateGroupResponse(
+            group_id="4f4ff8db-f05f-47a5-af43-73824f60a071",
+            max_trajectory_tokens=4096,
+        )
+
+    @respx.mock
+    def test_create_group_unlimited(self):
+        respx.post("http://localhost:8080/v1/create_group").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "group_id": "4f4ff8db-f05f-47a5-af43-73824f60a071",
+                    "max_trajectory_tokens": None,
+                },
+            )
+        )
+        client = TurnstileClient(base_url="http://localhost:8080")
+
+        result = client.create_group()
+
+        assert result.max_trajectory_tokens is None
+
+    @respx.mock
+    def test_non_200_response(self):
+        respx.post("http://localhost:8080/v1/create_group").mock(
+            return_value=httpx.Response(400)
+        )
+        client = TurnstileClient(base_url="http://localhost:8080")
+        with pytest.raises(httpx.HTTPStatusError):
+            client.create_group(max_trajectory_tokens=0)
 
 
 class TestClientLifecycle:

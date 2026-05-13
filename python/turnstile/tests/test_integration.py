@@ -21,6 +21,7 @@ class TestIntegration:
 
     def test_get_training_sequences_returns_response(self):
         with TurnstileClient(base_url=TURNSTILE_URL) as client:
-            result = client.get_training_sequences("integration_test_group")
+            group = client.create_group()
+            result = client.get_training_sequences(group.group_id)
             assert isinstance(result, TrainingSequencesResponse)
             assert isinstance(result.sequences, list)

@@ -15,6 +15,7 @@ struct MockBackend {
     routed_experts: Mutex<VecDeque<Option<String>>>,
     weight_versions: Mutex<VecDeque<Option<String>>>,
     requests: Mutex<Vec<Vec<u32>>>,
+    max_new_tokens_requests: Mutex<Vec<u32>>,
     return_routed_experts_requests: Mutex<Vec<bool>>,
     default_response: String,
 }
@@ -27,6 +28,7 @@ impl MockBackend {
             routed_experts: Mutex::new(VecDeque::new()),
             weight_versions: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Vec::new()),
+            max_new_tokens_requests: Mutex::new(Vec::new()),
             return_routed_experts_requests: Mutex::new(Vec::new()),
             default_response: default_response.to_string(),
         }
@@ -62,6 +64,10 @@ impl MockBackend {
         self.requests.lock().unwrap().clone()
     }
 
+    fn max_new_tokens_requests(&self) -> Vec<u32> {
+        self.max_new_tokens_requests.lock().unwrap().clone()
+    }
+
     fn return_routed_experts_requests(&self) -> Vec<bool> {
         self.return_routed_experts_requests.lock().unwrap().clone()
     }
@@ -74,6 +80,10 @@ impl Backend for MockBackend {
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push(req.input_ids.clone());
+            self.max_new_tokens_requests
+                .lock()
+                .unwrap()
+                .push(req.sampling_params.max_new_tokens);
             self.return_routed_experts_requests
                 .lock()
                 .unwrap()
@@ -195,6 +205,31 @@ async fn start_server_with_routing(
     (handle, base_url)
 }
 
+async fn create_group(base_url: &str) -> String {
+    create_group_with_max_trajectory_tokens(base_url, None).await
+}
+
+async fn create_group_with_max_trajectory_tokens(
+    base_url: &str,
+    max_trajectory_tokens: Option<u32>,
+) -> String {
+    let resp = reqwest::Client::new()
+        .post(format!("{base_url}/v1/create_group"))
+        .json(&serde_json::json!({
+            "max_trajectory_tokens": max_trajectory_tokens
+        }))
+        .send()
+        .await
+        .expect("create group request failed");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid create group json");
+    data["group_id"]
+        .as_str()
+        .expect("group_id should be a string")
+        .to_string()
+}
+
 fn parse_sse_data_lines(body: &str) -> Vec<String> {
     body.as_bytes()
         .lines()
@@ -215,7 +250,9 @@ async fn client_disconnect_aborts_inflight_backend_request() {
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;
-    let url = format!("http://{addr}/group/cancel_test/v1/chat/completions");
+    let base_url = format!("http://{addr}");
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
 
     let client = reqwest::Client::new();
     let body = serde_json::json!({
@@ -262,11 +299,156 @@ async fn healthy() {
 }
 
 #[tokio::test]
+async fn create_group_returns_generated_id_and_metadata() {
+    let backend = create_mock_backend();
+    let (_handle, base_url) = start_server(backend).await;
+
+    let resp = reqwest::Client::new()
+        .post(format!("{base_url}/v1/create_group"))
+        .json(&serde_json::json!({
+            "max_trajectory_tokens": 123
+        }))
+        .send()
+        .await
+        .expect("create group request failed");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid create group json");
+    let group_id = data["group_id"]
+        .as_str()
+        .expect("group_id should be string");
+    uuid::Uuid::parse_str(group_id).expect("group_id should be a uuid");
+    assert_eq!(data["max_trajectory_tokens"], 123);
+
+    let resp = reqwest::get(format!("{base_url}/group/{group_id}/v1/training/sequences"))
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+}
+
+#[tokio::test]
+async fn unknown_group_id_returns_not_found() {
+    let backend = create_mock_backend();
+    let (_handle, base_url) = start_server(backend).await;
+
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 8
+    });
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "{base_url}/group/00000000-0000-4000-8000-000000000000/v1/chat/completions"
+        ))
+        .json(&body)
+        .send()
+        .await
+        .expect("chat request failed");
+    assert_eq!(resp.status(), 404);
+    let data: serde_json::Value = resp.json().await.expect("response should be json");
+    assert_eq!(data["error"]["type"], "not_found");
+    assert!(
+        data["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown group id")
+    );
+}
+
+#[tokio::test]
+async fn max_trajectory_tokens_caps_backend_generation() {
+    let backend = create_mock_backend();
+    let (_handle, base_url) = start_server(backend.clone()).await;
+
+    let budget_limited_group = create_group_with_max_trajectory_tokens(&base_url, Some(128)).await;
+    let client_limited_group = create_group_with_max_trajectory_tokens(&base_url, Some(128)).await;
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 1000
+    });
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!(
+            "{base_url}/group/{budget_limited_group}/v1/chat/completions"
+        ))
+        .json(&body)
+        .send()
+        .await
+        .expect("chat request failed");
+    assert_eq!(resp.status(), 200);
+
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 5
+    });
+    let resp = client
+        .post(format!(
+            "{base_url}/group/{client_limited_group}/v1/chat/completions"
+        ))
+        .json(&body)
+        .send()
+        .await
+        .expect("chat request failed");
+    assert_eq!(resp.status(), 200);
+
+    let backend_requests = backend.requests();
+    let max_new_tokens_requests = backend.max_new_tokens_requests();
+    assert_eq!(backend_requests.len(), 2);
+    assert_eq!(max_new_tokens_requests.len(), 2);
+    assert_eq!(
+        max_new_tokens_requests[0],
+        128 - backend_requests[0].len() as u32,
+        "first request should be capped by remaining trajectory budget"
+    );
+    assert_eq!(
+        max_new_tokens_requests[1], 5,
+        "second request should honor smaller client max_tokens"
+    );
+}
+
+#[tokio::test]
+async fn max_trajectory_tokens_rejects_when_input_exhausts_budget() {
+    let backend = create_mock_backend();
+    let (_handle, base_url) = start_server(backend.clone()).await;
+
+    let group = create_group_with_max_trajectory_tokens(&base_url, Some(1)).await;
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 8
+    });
+
+    let resp = reqwest::Client::new()
+        .post(format!("{base_url}/group/{group}/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .expect("chat request failed");
+    assert_eq!(resp.status(), 400);
+    let data: serde_json::Value = resp.json().await.expect("response should be json");
+    assert_eq!(data["error"]["type"], "bad_request");
+    assert!(
+        data["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("max_trajectory_tokens")
+    );
+    assert!(
+        backend.requests().is_empty(),
+        "exhausted trajectory budget should not call backend"
+    );
+}
+
+#[tokio::test]
 async fn chat_completion() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend.clone()).await;
 
-    let url = format!("{base_url}/group/test_group/v1/chat/completions");
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -325,7 +507,8 @@ async fn chat_completion_handles_split_multibyte_output() {
     backend.enqueue_response("\u{1D11E}");
     let (_handle, base_url) = start_server(backend.clone()).await;
 
-    let url = format!("{base_url}/group/multibyte_group/v1/chat/completions");
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -355,7 +538,8 @@ async fn routed_experts_disabled_by_default() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend.clone()).await;
 
-    let url = format!("{base_url}/group/routing_default/v1/chat/completions");
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [{"role": "user", "content": "Say hello."}],
@@ -380,7 +564,8 @@ async fn training_sequences_include_routed_experts_when_enabled() {
     backend.enqueue_routed_experts(Some("AQAAAAIAAAA="));
     let (_handle, base_url) = start_server_with_routing(backend.clone(), true).await;
 
-    let completion_url = format!("{base_url}/group/routing_enabled/v1/chat/completions");
+    let group = create_group(&base_url).await;
+    let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [{"role": "user", "content": "Say hello."}],
@@ -396,7 +581,7 @@ async fn training_sequences_include_routed_experts_when_enabled() {
     assert_eq!(resp.status(), 200);
     assert_eq!(backend.return_routed_experts_requests(), vec![true]);
 
-    let sequences_url = format!("{base_url}/group/routing_enabled/v1/training/sequences");
+    let sequences_url = format!("{base_url}/group/{group}/v1/training/sequences");
     let resp = reqwest::get(&sequences_url)
         .await
         .expect("training sequences request failed");
@@ -415,7 +600,7 @@ async fn compatible_routed_experts_merge_into_single_sequence() {
 
     let (_handle, base_url) = start_server_with_routing(backend, true).await;
 
-    let group = "routed_merge_group";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
 
@@ -477,7 +662,7 @@ async fn training_sequences_include_weight_version_offsets() {
 
     let (_handle, base_url) = start_server(backend.clone()).await;
 
-    let group = "weight_version_group";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
 
@@ -543,7 +728,7 @@ async fn routed_experts_prefix_mismatch_explodes_into_new_sequence() {
 
     let (_handle, base_url) = start_server_with_routing(backend.clone(), true).await;
 
-    let group = "routed_explode_group";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
 
@@ -614,7 +799,8 @@ async fn streaming_chat_completion() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend).await;
 
-    let url = format!("{base_url}/group/stream_group/v1/chat/completions");
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -705,7 +891,7 @@ async fn training_sequences_filtered_by_group() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend).await;
 
-    let group = "seq_test_group";
+    let group = create_group(&base_url).await;
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -771,7 +957,8 @@ async fn training_sequences_filtered_by_group() {
     }
 
     // Other group should be empty
-    let other_url = format!("{base_url}/group/other_group/v1/training/sequences");
+    let other_group = create_group(&base_url).await;
+    let other_url = format!("{base_url}/group/{other_group}/v1/training/sequences");
     let resp = reqwest::get(&other_url)
         .await
         .expect("server not reachable");
@@ -788,7 +975,7 @@ async fn multi_turn_merges_into_single_sequence() {
 
     let (_handle, base_url) = start_server(backend.clone()).await;
 
-    let group = "multi_turn_group";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
 
@@ -905,7 +1092,7 @@ async fn interleaved_conversations_produce_separate_sequences() {
 
     let (_handle, base_url) = start_server(backend).await;
 
-    let group = "interleaved_group";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
 
@@ -1049,8 +1236,10 @@ async fn delete_training_sequences() {
     });
 
     // Create training data in two groups
+    let group = create_group(&base_url).await;
+    let other_group = create_group(&base_url).await;
     let resp = client
-        .post(format!("{base_url}/group/delete_test/v1/chat/completions"))
+        .post(format!("{base_url}/group/{group}/v1/chat/completions"))
         .json(&chat_body)
         .send()
         .await
@@ -1059,7 +1248,7 @@ async fn delete_training_sequences() {
 
     let resp = client
         .post(format!(
-            "{base_url}/group/delete_test_other/v1/chat/completions"
+            "{base_url}/group/{other_group}/v1/chat/completions"
         ))
         .json(&chat_body)
         .send()
@@ -1068,18 +1257,17 @@ async fn delete_training_sequences() {
     assert_eq!(resp.status(), 200);
 
     // Verify both have sequences
-    let data: serde_json::Value = reqwest::get(format!(
-        "{base_url}/group/delete_test/v1/training/sequences"
-    ))
-    .await
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
+    let data: serde_json::Value =
+        reqwest::get(format!("{base_url}/group/{group}/v1/training/sequences"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
     assert!(!data["sequences"].as_array().unwrap().is_empty());
 
     let data: serde_json::Value = reqwest::get(format!(
-        "{base_url}/group/delete_test_other/v1/training/sequences"
+        "{base_url}/group/{other_group}/v1/training/sequences"
     ))
     .await
     .unwrap()
@@ -1090,28 +1278,25 @@ async fn delete_training_sequences() {
 
     // DELETE the first group
     let resp = client
-        .delete(format!(
-            "{base_url}/group/delete_test/v1/training/sequences"
-        ))
+        .delete(format!("{base_url}/group/{group}/v1/training/sequences"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 204);
 
     // First group now empty
-    let data: serde_json::Value = reqwest::get(format!(
-        "{base_url}/group/delete_test/v1/training/sequences"
-    ))
-    .await
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
+    let data: serde_json::Value =
+        reqwest::get(format!("{base_url}/group/{group}/v1/training/sequences"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
     assert!(data["sequences"].as_array().unwrap().is_empty());
 
     // Other group unaffected
     let data: serde_json::Value = reqwest::get(format!(
-        "{base_url}/group/delete_test_other/v1/training/sequences"
+        "{base_url}/group/{other_group}/v1/training/sequences"
     ))
     .await
     .unwrap()
@@ -1154,7 +1339,7 @@ async fn streaming_records_training_data() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend).await;
 
-    let group = "stream_training";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
 
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
@@ -1205,7 +1390,7 @@ async fn tool_call_messages_accepted() {
 
     let (_handle, base_url) = start_server(backend).await;
 
-    let group = "tool_call_group";
+    let group = create_group(&base_url).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
 

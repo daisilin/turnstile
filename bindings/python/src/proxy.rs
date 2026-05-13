@@ -89,6 +89,17 @@ impl Proxy {
             .collect())
     }
 
+    #[pyo3(signature = (max_trajectory_tokens=None))]
+    fn create_group(&self, max_trajectory_tokens: Option<u32>) -> PyResult<String> {
+        let handle = self
+            .handle
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("proxy already stopped"))?;
+        handle
+            .create_group(max_trajectory_tokens)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
     fn clear_group(&self, group_id: &str) -> PyResult<()> {
         let handle = self
             .handle

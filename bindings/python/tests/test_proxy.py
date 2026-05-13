@@ -39,6 +39,12 @@ def test_empty_training_sequences(proxy):
     assert seqs == []
 
 
+def test_create_group(proxy):
+    group_id = proxy.create_group(max_trajectory_tokens=4096)
+    assert isinstance(group_id, str)
+    assert len(group_id) == 36
+
+
 def test_stop_is_idempotent(proxy):
     proxy.stop()
     proxy.stop()

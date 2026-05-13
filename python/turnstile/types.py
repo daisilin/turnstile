@@ -13,3 +13,8 @@ class TrainingSequence(BaseModel):
 
 class TrainingSequencesResponse(BaseModel):
     sequences: list[TrainingSequence]
+
+
+class CreateGroupResponse(BaseModel):
+    group_id: str
+    max_trajectory_tokens: int | None = None

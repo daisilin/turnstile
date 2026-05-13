@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use crate::{AppState, backend, load_model_with_options, router, training};
+use crate::{AppError, AppState, backend, groups, load_model_with_options, router, training};
 
 pub struct ServerConfig {
     pub backend_url: String,
@@ -86,6 +86,16 @@ impl ServerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         training::sequences_for_group(&conversations, group_id)
+    }
+
+    pub fn create_group(&self, max_trajectory_tokens: Option<u32>) -> Result<String, AppError> {
+        let metadata = groups::GroupMetadata::new(max_trajectory_tokens)?;
+        Ok(self
+            .state
+            .groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .create(metadata))
     }
 
     pub fn clear_group(&self, group_id: &str) {

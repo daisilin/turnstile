@@ -4,6 +4,7 @@ mod conversation;
 pub mod error;
 #[doc(hidden)]
 pub mod fixture_support;
+mod groups;
 mod output;
 mod routed_experts;
 mod server;
@@ -17,6 +18,7 @@ use std::env;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::Path;
+use axum::extract::State;
 use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -32,6 +34,7 @@ use tracing::{Instrument, Level};
 
 pub use backend::Backend;
 pub use error::AppError;
+pub use groups::GroupMetadata;
 pub use server::{ServerConfig, ServerHandle};
 pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams};
 
@@ -85,6 +88,7 @@ pub(crate) struct ResponseMetadata {
 pub(crate) struct AppState {
     pub(crate) tokenizer: Arc<tokenizers::Tokenizer>,
     pub(crate) chat_template: Arc<minijinja::Environment<'static>>,
+    pub(crate) groups: Arc<Mutex<groups::GroupStore>>,
     pub(crate) conversations: Arc<Mutex<conversation::ConversationStore>>,
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
@@ -164,6 +168,7 @@ fn load_model_with_options(
     AppState {
         tokenizer: Arc::new(tokenizer),
         chat_template: Arc::new(env),
+        groups: Arc::new(Mutex::new(groups::GroupStore::default())),
         conversations: Arc::new(Mutex::new(conversation::ConversationStore::default())),
         backend,
         tool_call_format,
@@ -182,6 +187,7 @@ fn is_valid_group_id(id: &str) -> bool {
 }
 
 async fn extract_group_id(
+    State(state): State<AppState>,
     Path(group_id): Path<String>,
     mut request: Request<axum::body::Body>,
     next: Next,
@@ -190,6 +196,15 @@ async fn extract_group_id(
         tracing::warn!(group_id = %group_id, "rejected invalid group_id");
         return error::AppError::BadRequest(format!("invalid group id: {group_id}"))
             .into_response();
+    }
+    let exists = state
+        .groups
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&group_id);
+    if !exists {
+        tracing::warn!(group_id = %group_id, "rejected unknown group_id");
+        return error::AppError::NotFound(format!("unknown group id: {group_id}")).into_response();
     }
     let span = tracing::info_span!("group_request", group_id = %group_id);
     request.extensions_mut().insert(GroupId(group_id));
@@ -208,9 +223,13 @@ fn api_routes() -> Router<AppState> {
 fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/v1/create_group", post(groups::create_group))
         .nest(
             "/group/{group_id}",
-            api_routes().layer(middleware::from_fn(extract_group_id)),
+            api_routes().layer(middleware::from_fn_with_state(
+                state.clone(),
+                extract_group_id,
+            )),
         )
         .with_state(state)
         .layer(
@@ -907,12 +926,35 @@ mod tests {
             state.response_metadata = Some(metadata.clone());
 
             let (base_url, shutdown_tx, server_task) = start_fixture_server(state).await;
+            let create_response = client
+                .post(format!("{base_url}/v1/create_group"))
+                .json(&serde_json::json!({
+                    "max_trajectory_tokens": null
+                }))
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("[{case}] create group request failed: {e}"));
+            let status = create_response.status();
+            let body = create_response
+                .text()
+                .await
+                .unwrap_or_else(|e| panic!("[{case}] reading create group body: {e}"));
+            assert_eq!(
+                status,
+                reqwest::StatusCode::OK,
+                "[{case}] create group failed: {body}"
+            );
+            let create_data: serde_json::Value = serde_json::from_str(&body)
+                .unwrap_or_else(|e| panic!("[{case}] parsing create group json: {e}\n{body}"));
+            let group_id = create_data["group_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("[{case}] create group response missing group_id"));
 
             for turn in &turns {
                 case_count += 1;
                 let label = format!("{case}/{}", turn.name);
                 let response = client
-                    .post(format!("{base_url}/group/{case}/v1/chat/completions"))
+                    .post(format!("{base_url}/group/{group_id}/v1/chat/completions"))
                     .json(&turn.fixture.request)
                     .send()
                     .await
@@ -942,7 +984,7 @@ mod tests {
             }
 
             let training_response = client
-                .get(format!("{base_url}/group/{case}/v1/training/sequences"))
+                .get(format!("{base_url}/group/{group_id}/v1/training/sequences"))
                 .send()
                 .await
                 .unwrap_or_else(|e| panic!("[{case}] training request failed: {e}"));

@@ -1,5 +1,4 @@
 import os
-import uuid
 from collections.abc import Generator
 
 import openai
@@ -18,8 +17,8 @@ def proxy() -> Generator[turnstile.Proxy]:
 
 
 @pytest.fixture()
-def group_id() -> str:
-    return f"pytest-{uuid.uuid4().hex[:12]}"
+def group_id(proxy: turnstile.Proxy) -> str:
+    return proxy.create_group()
 
 
 @pytest.fixture()

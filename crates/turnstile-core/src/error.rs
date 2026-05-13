@@ -17,6 +17,7 @@ pub enum AppError {
         message: String,
         backend_error: serde_json::Value,
     },
+    NotFound(String),
     Internal(String),
 }
 
@@ -44,6 +45,7 @@ impl fmt::Display for AppError {
             AppError::BackendUnavailableWithBackendError { message, .. } => {
                 write!(f, "[backend_unavailable] {message}")
             }
+            AppError::NotFound(msg) => write!(f, "[not_found] {msg}"),
             AppError::Internal(msg) => write!(f, "[internal_error] {msg}"),
         }
     }
@@ -76,6 +78,7 @@ impl IntoResponse for AppError {
                 message,
                 Some(backend_error),
             ),
+            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg, None),
             AppError::Internal(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
@@ -134,6 +137,17 @@ mod tests {
             StatusCode::BAD_GATEWAY,
             "backend_unavailable",
             "connection refused",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn not_found_response() {
+        assert_error_response(
+            AppError::NotFound("unknown group id: abc".into()),
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "unknown group id: abc",
         )
         .await;
     }

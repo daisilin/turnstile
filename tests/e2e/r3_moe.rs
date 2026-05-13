@@ -10,6 +10,24 @@ fn model_name() -> String {
     env::var("MODEL_NAME").unwrap_or_else(|_| "Qwen/Qwen1.5-MoE-A2.7B-Chat".to_string())
 }
 
+async fn create_group(base: &str) -> String {
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/v1/create_group"))
+        .json(&serde_json::json!({
+            "max_trajectory_tokens": null
+        }))
+        .send()
+        .await
+        .expect("create group request failed");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid create group json");
+    data["group_id"]
+        .as_str()
+        .expect("group_id should be a string")
+        .to_string()
+}
+
 #[tokio::test]
 #[ignore = "requires a local MoE SGLang backend launched with --enable-return-routed-experts"]
 async fn captures_routed_experts_from_moe_backend() {
@@ -21,7 +39,7 @@ async fn captures_routed_experts_from_moe_backend() {
 
     let base = turnstile_url();
     let model = model_name();
-    let group = "r3_moe_smoke";
+    let group = create_group(&base).await;
     let client = reqwest::Client::new();
 
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");

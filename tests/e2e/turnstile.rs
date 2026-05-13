@@ -5,6 +5,24 @@ fn turnstile_url() -> String {
     env::var("TURNSTILE_URL").unwrap_or_else(|_| "http://localhost:8080".to_string())
 }
 
+async fn create_group(base: &str) -> String {
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/v1/create_group"))
+        .json(&serde_json::json!({
+            "max_trajectory_tokens": null
+        }))
+        .send()
+        .await
+        .expect("create group request failed");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid create group json");
+    data["group_id"]
+        .as_str()
+        .expect("group_id should be a string")
+        .to_string()
+}
+
 fn parse_sse_data_lines(body: &str) -> Vec<String> {
     body.as_bytes()
         .lines()
@@ -22,10 +40,9 @@ async fn healthy() {
 
 #[tokio::test]
 async fn chat_completion() {
-    let url = format!(
-        "{}/group/test_group/v1/chat/completions",
-        turnstile_url()
-    );
+    let base = turnstile_url();
+    let group = create_group(&base).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -77,7 +94,7 @@ async fn chat_completion() {
 #[tokio::test]
 async fn training_sequences_filtered_by_group() {
     let base = turnstile_url();
-    let group = "sequence_test_group";
+    let group = create_group(&base).await;
 
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
@@ -140,7 +157,8 @@ async fn training_sequences_filtered_by_group() {
         }
     }
 
-    let other_url = format!("{base}/group/sequence_other_group/v1/training/sequences");
+    let other_group = create_group(&base).await;
+    let other_url = format!("{base}/group/{other_group}/v1/training/sequences");
     let resp = reqwest::get(&other_url)
         .await
         .expect("turnstile not reachable");
@@ -152,7 +170,7 @@ async fn training_sequences_filtered_by_group() {
 #[tokio::test]
 async fn multi_turn_merges_into_single_sequence() {
     let base = turnstile_url();
-    let group = "multi_turn_merge_group";
+    let group = create_group(&base).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");
 
@@ -253,7 +271,7 @@ async fn multi_turn_merges_into_single_sequence() {
 #[tokio::test]
 async fn interleaved_conversations_produce_separate_sequences() {
     let base = turnstile_url();
-    let group = "interleaved_conv_group";
+    let group = create_group(&base).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");
 
@@ -400,8 +418,10 @@ async fn delete_training_sequences() {
     });
 
     // Create training data in two groups
+    let group = create_group(&base).await;
+    let other_group = create_group(&base).await;
     let resp = client
-        .post(format!("{base}/group/delete_test/v1/chat/completions"))
+        .post(format!("{base}/group/{group}/v1/chat/completions"))
         .json(&chat_body)
         .send()
         .await
@@ -409,7 +429,7 @@ async fn delete_training_sequences() {
     assert_eq!(resp.status(), 200);
 
     let resp = client
-        .post(format!("{base}/group/delete_test_other/v1/chat/completions"))
+        .post(format!("{base}/group/{other_group}/v1/chat/completions"))
         .json(&chat_body)
         .send()
         .await
@@ -418,7 +438,7 @@ async fn delete_training_sequences() {
 
     // Verify both groups have sequences
     let data: serde_json::Value = reqwest::get(format!(
-        "{base}/group/delete_test/v1/training/sequences"
+        "{base}/group/{group}/v1/training/sequences"
     ))
     .await
     .unwrap()
@@ -431,7 +451,7 @@ async fn delete_training_sequences() {
     );
 
     let data: serde_json::Value = reqwest::get(format!(
-        "{base}/group/delete_test_other/v1/training/sequences"
+        "{base}/group/{other_group}/v1/training/sequences"
     ))
     .await
     .unwrap()
@@ -445,7 +465,7 @@ async fn delete_training_sequences() {
 
     // DELETE the first group's sequences
     let resp = client
-        .delete(format!("{base}/group/delete_test/v1/training/sequences"))
+        .delete(format!("{base}/group/{group}/v1/training/sequences"))
         .send()
         .await
         .expect("turnstile not reachable");
@@ -453,7 +473,7 @@ async fn delete_training_sequences() {
 
     // Verify the deleted group is now empty
     let data: serde_json::Value = reqwest::get(format!(
-        "{base}/group/delete_test/v1/training/sequences"
+        "{base}/group/{group}/v1/training/sequences"
     ))
     .await
     .unwrap()
@@ -467,7 +487,7 @@ async fn delete_training_sequences() {
 
     // Verify the other group is unaffected
     let data: serde_json::Value = reqwest::get(format!(
-        "{base}/group/delete_test_other/v1/training/sequences"
+        "{base}/group/{other_group}/v1/training/sequences"
     ))
     .await
     .unwrap()
@@ -482,10 +502,9 @@ async fn delete_training_sequences() {
 
 #[tokio::test]
 async fn deterministic_with_temperature_zero() {
-    let url = format!(
-        "{}/group/temp_test_group/v1/chat/completions",
-        turnstile_url()
-    );
+    let base = turnstile_url();
+    let group = create_group(&base).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -517,10 +536,9 @@ async fn deterministic_with_temperature_zero() {
 
 #[tokio::test]
 async fn all_sampling_params_accepted() {
-    let url = format!(
-        "{}/group/sampling_test_group/v1/chat/completions",
-        turnstile_url()
-    );
+    let base = turnstile_url();
+    let group = create_group(&base).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -596,10 +614,9 @@ async fn invalid_group_id_returns_structured_error() {
 
 #[tokio::test]
 async fn backend_context_length_error_returns_bad_request_with_message() {
-    let url = format!(
-        "{}/group/context_error_group/v1/chat/completions",
-        turnstile_url()
-    );
+    let base = turnstile_url();
+    let group = create_group(&base).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [{"role": "user", "content": "Hi"}],
@@ -631,10 +648,9 @@ async fn backend_context_length_error_returns_bad_request_with_message() {
 
 #[tokio::test]
 async fn streaming_chat_completion() {
-    let url = format!(
-        "{}/group/stream_test_group/v1/chat/completions",
-        turnstile_url()
-    );
+    let base = turnstile_url();
+    let group = create_group(&base).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
@@ -741,7 +757,7 @@ async fn streaming_chat_completion() {
 #[tokio::test]
 async fn streaming_records_training_data() {
     let base = turnstile_url();
-    let group = "stream_training_group";
+    let group = create_group(&base).await;
     let client = reqwest::Client::new();
 
     // Send a streaming chat completion
@@ -796,7 +812,7 @@ async fn streaming_records_training_data() {
 #[tokio::test]
 async fn tool_call_messages_accepted() {
     let base = turnstile_url();
-    let group = "tool_call_test_group";
+    let group = create_group(&base).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");
 
@@ -901,7 +917,7 @@ async fn tool_call_messages_accepted() {
 #[tokio::test]
 async fn parallel_tool_calls_accepted() {
     let base = turnstile_url();
-    let group = "parallel_tool_call_test";
+    let group = create_group(&base).await;
     let client = reqwest::Client::new();
     let completion_url = format!("{base}/group/{group}/v1/chat/completions");
 
@@ -961,9 +977,9 @@ async fn parallel_tool_calls_accepted() {
 
 mod cancelled_flush_regression {
     use std::env;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
-    use super::turnstile_url;
+    use super::{create_group, turnstile_url};
 
     // Keep the SGLang control endpoint plumbing separate from the normal
     // Turnstile e2e tests above.
@@ -994,13 +1010,7 @@ mod cancelled_flush_regression {
     #[ignore = "uses backend-global flush_cache; run isolated from parallel e2e generation tests"]
     async fn cancelled_turnstile_request_allows_sglang_flush_after_retract_pause() {
         let server = TurnstileServer::from_env();
-        let group = {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time should be after unix epoch")
-                .as_nanos();
-            format!("cancel_flush_regression_{nanos}")
-        };
+        let group = create_group(&server.url).await;
         let client = reqwest::Client::new();
 
         let flush_url = format!("{}/flush_cache", server.backend_url());

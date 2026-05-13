@@ -485,6 +485,33 @@ fn prepare_stateful_input(
     Ok((input_ids, prompt, pending_turn))
 }
 
+fn max_new_tokens_for_group(
+    state: &AppState,
+    group_id: &GroupId,
+    input_token_count: usize,
+    requested_max_tokens: u32,
+) -> Result<u32, AppError> {
+    let metadata = state
+        .groups
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&group_id.0)
+        .ok_or_else(|| AppError::NotFound(format!("unknown group id: {}", group_id.0)))?;
+
+    let Some(max_trajectory_tokens) = metadata.max_trajectory_tokens else {
+        return Ok(requested_max_tokens);
+    };
+    let max_trajectory_tokens = max_trajectory_tokens as usize;
+    if input_token_count >= max_trajectory_tokens {
+        return Err(AppError::BadRequest(format!(
+            "input token count {input_token_count} reaches max_trajectory_tokens {max_trajectory_tokens}"
+        )));
+    }
+
+    let remaining = (max_trajectory_tokens - input_token_count) as u32;
+    Ok(requested_max_tokens.min(remaining))
+}
+
 #[allow(deprecated)]
 async fn call_backend(
     state: &AppState,
@@ -496,7 +523,9 @@ async fn call_backend(
         prepare_stateful_input(state, group_id, req, &messages, tools_json.as_ref())?;
     tracing::Span::current().record("input_tokens", input_ids.len());
 
-    let max_new_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
+    let requested_max_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
+    let max_new_tokens =
+        max_new_tokens_for_group(state, group_id, input_ids.len(), requested_max_tokens)?;
 
     let stop = req.stop.clone().map(|s| match s {
         StopConfiguration::String(s) => vec![s],

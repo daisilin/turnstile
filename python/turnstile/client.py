@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import httpx
 
-from turnstile.types import TrainingSequencesResponse
+from turnstile.types import CreateGroupResponse, TrainingSequencesResponse
 
 
 class TurnstileClient:
@@ -13,6 +13,17 @@ class TurnstileClient:
     def health(self) -> None:
         response = self._client.get("/health")
         response.raise_for_status()
+
+    def create_group(
+        self,
+        max_trajectory_tokens: int | None = None,
+    ) -> CreateGroupResponse:
+        response = self._client.post(
+            "/v1/create_group",
+            json={"max_trajectory_tokens": max_trajectory_tokens},
+        )
+        response.raise_for_status()
+        return CreateGroupResponse.model_validate(response.json())
 
     def get_training_sequences(self, group_id: str) -> TrainingSequencesResponse:
         response = self._client.get(

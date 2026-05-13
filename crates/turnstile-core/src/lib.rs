@@ -568,34 +568,7 @@ mod tests {
         assert_eq!(func["strict"], false);
     }
 
-    // Model alias mapped to the HuggingFace model id and tool call format.
-    // Add new entries when extending fixtures to cover additional models.
     use crate::output::ToolCallFormat;
-
-    #[allow(dead_code)]
-    struct ModelConfig {
-        alias: &'static str,
-        hf_id: &'static str,
-        tool_format: ToolCallFormat,
-    }
-
-    const MODEL_CONFIGS: &[ModelConfig] = &[
-        ModelConfig {
-            alias: "qwen2_5_0_5b_instruct",
-            hf_id: "Qwen/Qwen2.5-0.5B-Instruct",
-            tool_format: ToolCallFormat::QwenToolCall,
-        },
-        ModelConfig {
-            alias: "qwen1_5_moe_a2_7b_chat",
-            hf_id: "Qwen/Qwen1.5-MoE-A2.7B-Chat",
-            tool_format: ToolCallFormat::QwenToolCall,
-        },
-        ModelConfig {
-            alias: "qwen3_0_6b",
-            hf_id: "Qwen/Qwen3-0.6B",
-            tool_format: ToolCallFormat::Qwen3ToolCall,
-        },
-    ];
 
     fn fixtures_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
@@ -750,13 +723,6 @@ mod tests {
             .collect()
     }
 
-    fn model_config_for_model(model: &str) -> &'static ModelConfig {
-        MODEL_CONFIGS
-            .iter()
-            .find(|cfg| cfg.hf_id == model)
-            .unwrap_or_else(|| panic!("no fixture model config for {model}"))
-    }
-
     fn request_fixture_number(path: &std::path::Path) -> Option<usize> {
         let file_name = path.file_name()?.to_str()?;
         file_name
@@ -869,7 +835,8 @@ mod tests {
             let settings = fixture_support::load_fixture_settings(&case_dir);
             let turns = load_request_fixtures(&case, &case_dir);
             let model = turns[0].request.model.clone();
-            let _cfg = model_config_for_model(&model);
+            let _cfg = fixture_support::model_config_for_model(&model)
+                .unwrap_or_else(|| panic!("no fixture model config for {model}"));
 
             for turn in &turns {
                 assert_eq!(

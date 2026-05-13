@@ -1,7 +1,7 @@
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde::Serialize;
 
-use crate::conversation::{Conversation, ConversationSegment, ConversationStore};
+use crate::conversation::{Conversation, ConversationNode, ConversationSegment, ConversationStore};
 use crate::routed_experts;
 use crate::{AppState, GroupId};
 
@@ -79,12 +79,41 @@ fn build_training_sequence_with_metadata(
     }
 }
 
-fn build_training_sequence_for_conversation(conversation: &Conversation) -> TrainingSequence {
-    build_training_sequence_with_metadata(
-        &conversation.segments,
-        conversation.routed_experts.as_deref(),
-        &conversation.weight_versions,
-    )
+fn build_training_sequence_for_path(path: &[&ConversationNode]) -> TrainingSequence {
+    let mut token_offset = 0;
+    let mut last_input_start = 0;
+    let mut weight_versions = Vec::new();
+    let segments: Vec<_> = path.iter().map(|node| node.segment.clone()).collect();
+
+    for node in path {
+        match &node.segment {
+            ConversationSegment::Input { tokens, .. } => {
+                last_input_start = token_offset;
+                token_offset += tokens.len();
+            }
+            ConversationSegment::Output { tokens, .. } => {
+                if let Some(weight_version) = &node.weight_version
+                    && weight_versions
+                        .last()
+                        .is_none_or(|(_, previous): &(usize, String)| previous != weight_version)
+                {
+                    weight_versions.push((last_input_start, weight_version.clone()));
+                }
+                token_offset += tokens.len();
+            }
+        }
+    }
+
+    let routed_expert_ids = path.last().and_then(|node| node.routed_experts.as_deref());
+    build_training_sequence_with_metadata(&segments, routed_expert_ids, &weight_versions)
+}
+
+fn build_training_sequence_for_conversation(conversation: &Conversation) -> Vec<TrainingSequence> {
+    conversation
+        .leaf_paths()
+        .into_iter()
+        .map(|path| build_training_sequence_for_path(&path))
+        .collect()
 }
 
 pub(crate) fn sequences_for_group(
@@ -95,7 +124,7 @@ pub(crate) fn sequences_for_group(
         .conversations()
         .iter()
         .filter(|conversation| conversation.group_id == group_id)
-        .map(build_training_sequence_for_conversation)
+        .flat_map(build_training_sequence_for_conversation)
         .collect()
 }
 
@@ -296,6 +325,65 @@ mod tests {
             seqs[0].logprobs,
             vec![0.0, 0.0, 0.0, -0.4, -0.5, 0.0, 0.0, -0.8, -0.9]
         );
+    }
+
+    #[test]
+    fn branch_paths_export_shared_prefix_with_each_leaf() {
+        let mut store = ConversationStore::default();
+        let first_id = store.start_completed_turn(
+            "a".into(),
+            "test".into(),
+            None,
+            ToolCallFormat::QwenToolCall,
+            vec![serde_json::json!({"role": "user", "content": "prompt"})],
+            vec![1],
+            vec![serde_json::json!({"role": "assistant", "content": "first"})],
+            vec![2],
+            vec![-0.2],
+            0,
+        );
+        assert!(store.append_completed_turn(
+            first_id,
+            vec![serde_json::json!({"role": "user", "content": "again"})],
+            vec![3],
+            vec![serde_json::json!({"role": "assistant", "content": "blue"})],
+            vec![4],
+            vec![-0.4],
+            1,
+        ));
+
+        let matched = store
+            .find_longest_prefix(
+                "a",
+                "test",
+                None,
+                ToolCallFormat::QwenToolCall,
+                &CanonicalChatMessages::from(vec![
+                    serde_json::json!({"role": "user", "content": "prompt"}),
+                    serde_json::json!({"role": "assistant", "content": "first"}),
+                    serde_json::json!({"role": "user", "content": "again"}),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(matched.tokens, vec![1, 2, 3]);
+
+        assert!(store.append_completed_turn(
+            matched.id,
+            vec![],
+            vec![],
+            vec![serde_json::json!({"role": "assistant", "content": "yellow"})],
+            vec![5],
+            vec![-0.5],
+            2,
+        ));
+
+        let seqs = sequences_for_group(&store, "a");
+        assert_eq!(seqs.len(), 2);
+        assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4]);
+        assert_eq!(seqs[1].tokens, vec![1, 2, 3, 5]);
+        assert_eq!(seqs[0].mask, vec![false, true, false, true]);
+        assert_eq!(seqs[1].mask, vec![false, true, false, true]);
+        assert_eq!(seqs[1].logprobs, vec![0.0, -0.2, 0.0, -0.5]);
     }
 
     #[test]

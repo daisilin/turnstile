@@ -7,11 +7,11 @@ This fixture covers a branching conversation shape:
    different backend response.
 
 The expected training output has two sequences. The first sequence contains
-conversation A with both responses. The second sequence starts conversation B
-from the duplicated second request and records only the alternate response as
-supervised output.
+conversation A with the newline and blue responses. The second sequence shares
+the stored prefix through the duplicated second request and then records the
+alternate yellow response.
 
 Although `request_2` and `request_3` have identical request JSON, their
-expected backend input tokens differ. `request_2` replays the stored three
-newline output tokens from conversation A, while `request_3` starts conversation
-B and retokenizes the rendered request text.
+expected backend input tokens are identical. Both requests replay the stored
+three newline output tokens from the first response instead of retokenizing the
+rendered request text into a single newline token.

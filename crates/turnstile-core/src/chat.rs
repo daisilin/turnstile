@@ -441,6 +441,26 @@ fn prepare_stateful_input(
 
     if let Some(matched) = matched {
         let suffix_messages = all_input_messages.suffix_from(matched.prefix_len);
+        if suffix_messages.is_empty() {
+            let input_ids = matched.tokens;
+            let rendered_prompt = state
+                .tokenizer
+                .decode(&input_ids, false)
+                .unwrap_or_else(|_| String::new());
+            let pending_turn = PendingConversationTurn {
+                target: ConversationTarget::Append(matched.id),
+                group_id: group_id.0.clone(),
+                model: req.model.clone(),
+                tools: tools_json.cloned(),
+                tool_call_format: state.tool_call_format,
+                all_input_messages,
+                input_messages: suffix_messages,
+                input_tokens: Vec::new(),
+                full_input_tokens: input_ids.clone(),
+            };
+            return Ok((input_ids, rendered_prompt, pending_turn));
+        }
+
         if let Some((suffix_prompt, suffix_tokens)) = tokenize_suffix(state, &suffix_messages)? {
             let mut input_ids = matched.tokens;
             input_ids.extend_from_slice(&suffix_tokens);

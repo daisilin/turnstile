@@ -17,16 +17,16 @@ impl CanonicalChatMessages {
         self.0.len()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn starts_with(&self, prefix: &Self) -> bool {
         self.0.starts_with(prefix.as_slice())
     }
 
     pub(crate) fn suffix_from(&self, prefix_len: usize) -> Self {
         Self(self.0[prefix_len..].to_vec())
-    }
-
-    fn extend_from(&mut self, other: &Self) {
-        self.0.extend_from_slice(other.as_slice());
     }
 }
 
@@ -58,6 +58,20 @@ pub(crate) enum ConversationSegment {
     },
 }
 
+impl ConversationSegment {
+    pub(crate) fn messages(&self) -> &CanonicalChatMessages {
+        match self {
+            Self::Input { messages, .. } | Self::Output { messages, .. } => messages,
+        }
+    }
+
+    pub(crate) fn tokens(&self) -> &[u32] {
+        match self {
+            Self::Input { tokens, .. } | Self::Output { tokens, .. } => tokens,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Conversation {
     pub(crate) id: u64,
@@ -65,23 +79,20 @@ pub(crate) struct Conversation {
     pub(crate) model: String,
     pub(crate) tools: Option<Value>,
     pub(crate) tool_call_format: ToolCallFormat,
-    pub(crate) routed_experts: Option<RoutedExperts>,
-    pub(crate) weight_versions: Vec<(usize, String)>,
     pub(crate) created_at: u64,
     pub(crate) updated_at: u64,
-    pub(crate) segments: Vec<ConversationSegment>,
+    roots: Vec<u64>,
+    nodes: Vec<ConversationNode>,
 }
 
 impl Conversation {
+    #[cfg(test)]
     pub(crate) fn flattened_tokens(&self) -> Vec<u32> {
-        let mut out = Vec::new();
-        for segment in &self.segments {
-            match segment {
-                ConversationSegment::Input { tokens, .. }
-                | ConversationSegment::Output { tokens, .. } => out.extend_from_slice(tokens),
-            }
-        }
-        out
+        self.leaf_paths()
+            .into_iter()
+            .next()
+            .map(|path| Self::tokens_for_nodes(&path))
+            .unwrap_or_default()
     }
 
     fn has_settings(&self, settings: ConversationSettings<'_>) -> bool {
@@ -91,22 +102,142 @@ impl Conversation {
             && self.tool_call_format == settings.tool_call_format
     }
 
-    fn canonical_messages(&self) -> CanonicalChatMessages {
-        let mut messages = CanonicalChatMessages::default();
-        for segment in &self.segments {
-            match segment {
-                ConversationSegment::Input {
-                    messages: segment_messages,
-                    ..
-                }
-                | ConversationSegment::Output {
-                    messages: segment_messages,
-                    ..
-                } => messages.extend_from(segment_messages),
+    #[cfg(test)]
+    pub(crate) fn canonical_messages(&self) -> CanonicalChatMessages {
+        self.leaf_paths()
+            .into_iter()
+            .next()
+            .map(|path| Self::messages_for_nodes(&path))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn leaf_paths(&self) -> Vec<Vec<&ConversationNode>> {
+        self.leaf_path_indices()
+            .into_iter()
+            .map(|indices| {
+                indices
+                    .into_iter()
+                    .map(|index| &self.nodes[index])
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn leaf_path_indices(&self) -> Vec<Vec<usize>> {
+        let mut paths = Vec::new();
+        for root_id in &self.roots {
+            let mut path = Vec::new();
+            self.collect_leaf_paths(*root_id, &mut path, &mut paths);
+        }
+        paths
+    }
+
+    fn collect_leaf_paths(&self, node_id: u64, path: &mut Vec<usize>, paths: &mut Vec<Vec<usize>>) {
+        let Some(index) = self.node_index(node_id) else {
+            return;
+        };
+
+        path.push(index);
+        if self.nodes[index].children.is_empty() {
+            paths.push(path.clone());
+        } else {
+            for child_id in self.nodes[index].children.clone() {
+                self.collect_leaf_paths(child_id, path, paths);
             }
         }
-        messages
+        path.pop();
     }
+
+    fn path_indices_to_node(&self, node_id: u64) -> Option<Vec<usize>> {
+        let mut path = Vec::new();
+        let mut current = Some(node_id);
+
+        while let Some(current_id) = current {
+            let index = self.node_index(current_id)?;
+            path.push(index);
+            current = self.nodes[index].parent;
+        }
+
+        path.reverse();
+        Some(path)
+    }
+
+    fn path_nodes_to_node(&self, node_id: u64) -> Option<Vec<&ConversationNode>> {
+        let path = self.path_indices_to_node(node_id)?;
+        Some(path.into_iter().map(|index| &self.nodes[index]).collect())
+    }
+
+    fn messages_for_path(&self, path: &[usize]) -> CanonicalChatMessages {
+        let messages = path
+            .iter()
+            .flat_map(|index| self.nodes[*index].segment.messages().as_slice())
+            .cloned()
+            .collect();
+
+        CanonicalChatMessages(messages)
+    }
+
+    fn tokens_for_path(&self, path: &[usize]) -> Vec<u32> {
+        path.iter()
+            .flat_map(|index| self.nodes[*index].segment.tokens())
+            .copied()
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn messages_for_nodes(nodes: &[&ConversationNode]) -> CanonicalChatMessages {
+        let messages = nodes
+            .iter()
+            .flat_map(|node| node.segment.messages().as_slice())
+            .cloned()
+            .collect();
+
+        CanonicalChatMessages(messages)
+    }
+
+    #[cfg(test)]
+    fn tokens_for_nodes(nodes: &[&ConversationNode]) -> Vec<u32> {
+        nodes
+            .iter()
+            .flat_map(|node| node.segment.tokens())
+            .copied()
+            .collect()
+    }
+
+    fn contains_node(&self, node_id: u64) -> bool {
+        self.node_index(node_id).is_some()
+    }
+
+    fn node_index(&self, node_id: u64) -> Option<usize> {
+        self.nodes.iter().position(|node| node.id == node_id)
+    }
+
+    fn routed_experts_at(&self, node_id: u64) -> Option<Option<RoutedExperts>> {
+        let path = self.path_nodes_to_node(node_id)?;
+        path.last().map(|node| node.routed_experts.clone())
+    }
+
+    fn push_node(&mut self, node: ConversationNode) {
+        if let Some(parent_id) = node.parent {
+            let parent_index = self
+                .node_index(parent_id)
+                .expect("parent node must exist before child is inserted");
+            self.nodes[parent_index].children.push(node.id);
+        } else {
+            self.roots.push(node.id);
+        }
+        self.nodes.push(node);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConversationNode {
+    pub(crate) id: u64,
+    pub(crate) parent: Option<u64>,
+    pub(crate) segment: ConversationSegment,
+    pub(crate) children: Vec<u64>,
+    pub(crate) routed_experts: Option<RoutedExperts>,
+    pub(crate) weight_version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,24 +320,38 @@ impl ConversationStore {
             tool_call_format,
         };
 
-        self.conversations
-            .iter()
-            .filter_map(|conversation| {
-                if !conversation.has_settings(settings) {
-                    return None;
+        let mut best: Option<ConversationMatch> = None;
+
+        for conversation in &self.conversations {
+            if !conversation.has_settings(settings) {
+                continue;
+            }
+
+            for node in &conversation.nodes {
+                let Some(path) = conversation.path_indices_to_node(node.id) else {
+                    continue;
+                };
+                let conversation_messages = conversation.messages_for_path(&path);
+                let prefix_len = conversation_messages.len();
+                if prefix_len > messages.len() || !messages.starts_with(&conversation_messages) {
+                    continue;
                 }
 
-                let conversation_messages = conversation.canonical_messages();
-                let prefix_len = conversation_messages.len();
-                (prefix_len <= messages.len() && messages.starts_with(&conversation_messages))
-                    .then_some((conversation, prefix_len))
-            })
-            .max_by_key(|(_, prefix_len)| *prefix_len)
-            .map(|(conversation, prefix_len)| ConversationMatch {
-                id: conversation.id,
-                prefix_len,
-                tokens: conversation.flattened_tokens(),
-            })
+                let tokens = conversation.tokens_for_path(&path);
+                if best
+                    .as_ref()
+                    .is_none_or(|matched| prefix_len > matched.prefix_len)
+                {
+                    best = Some(ConversationMatch {
+                        id: node.id,
+                        prefix_len,
+                        tokens,
+                    });
+                }
+            }
+        }
+
+        best
     }
 
     pub(crate) fn start_conversation(
@@ -215,6 +360,10 @@ impl ConversationStore {
         turn: CompletedConversationTurn,
     ) -> u64 {
         let id = self.next_id;
+        self.next_id += 1;
+        let input_node_id = self.next_id;
+        self.next_id += 1;
+        let output_node_id = self.next_id;
         self.next_id += 1;
         let CompletedConversationTurn {
             input_messages,
@@ -226,51 +375,61 @@ impl ConversationStore {
             weight_version,
             timestamp,
         } = turn;
-        let weight_versions = weight_version
-            .map(|version| vec![(0, version)])
-            .unwrap_or_default();
 
-        self.conversations.push(Conversation {
+        let mut conversation = Conversation {
             id,
             group_id: metadata.group_id,
             model: metadata.model,
             tools: metadata.tools,
             tool_call_format: metadata.tool_call_format,
-            routed_experts,
-            weight_versions,
             created_at: timestamp,
             updated_at: timestamp,
-            segments: vec![
-                ConversationSegment::Input {
-                    messages: input_messages,
-                    tokens: input_tokens,
-                },
-                ConversationSegment::Output {
-                    messages: output_messages,
-                    tokens: output_tokens,
-                    logprobs,
-                },
-            ],
+            roots: Vec::new(),
+            nodes: Vec::new(),
+        };
+        conversation.push_node(ConversationNode {
+            id: input_node_id,
+            parent: None,
+            segment: ConversationSegment::Input {
+                messages: input_messages,
+                tokens: input_tokens,
+            },
+            children: Vec::new(),
+            routed_experts: None,
+            weight_version: None,
         });
+        conversation.push_node(ConversationNode {
+            id: output_node_id,
+            parent: Some(input_node_id),
+            segment: ConversationSegment::Output {
+                messages: output_messages,
+                tokens: output_tokens,
+                logprobs,
+            },
+            children: Vec::new(),
+            routed_experts,
+            weight_version,
+        });
+        self.conversations.push(conversation);
 
-        id
+        output_node_id
     }
 
-    pub(crate) fn append_turn(
-        &mut self,
-        conversation_id: u64,
-        turn: CompletedConversationTurn,
-    ) -> bool {
-        let Some(conversation) = self
+    pub(crate) fn append_turn(&mut self, node_id: u64, turn: CompletedConversationTurn) -> bool {
+        let Some(conversation_index) = self
             .conversations
-            .iter_mut()
-            .find(|conversation| conversation.id == conversation_id)
+            .iter()
+            .position(|conversation| conversation.contains_node(node_id))
         else {
             return false;
         };
 
+        let previous_routed_experts = self.conversations[conversation_index]
+            .routed_experts_at(node_id)
+            .expect("conversation contains node");
+
         if !routed_experts::incoming_extends_previous(
-            conversation.routed_experts.as_deref(),
+            previous_routed_experts.as_deref(),
             turn.routed_experts.as_deref(),
         ) {
             return false;
@@ -287,27 +446,40 @@ impl ConversationStore {
             timestamp,
         } = turn;
 
-        let weight_version_offset = conversation.flattened_tokens().len();
+        let output_parent_id = if input_messages.is_empty() && input_tokens.is_empty() {
+            node_id
+        } else {
+            let input_node_id = self.next_id;
+            self.next_id += 1;
+            self.conversations[conversation_index].push_node(ConversationNode {
+                id: input_node_id,
+                parent: Some(node_id),
+                segment: ConversationSegment::Input {
+                    messages: input_messages,
+                    tokens: input_tokens,
+                },
+                children: Vec::new(),
+                routed_experts: previous_routed_experts,
+                weight_version: None,
+            });
+            input_node_id
+        };
+
+        let output_node_id = self.next_id;
+        self.next_id += 1;
+        let conversation = &mut self.conversations[conversation_index];
         conversation.updated_at = timestamp;
-        conversation.routed_experts = routed_experts;
-        if let Some(weight_version) = weight_version
-            && conversation
-                .weight_versions
-                .last()
-                .is_none_or(|(_, previous)| previous != &weight_version)
-        {
-            conversation
-                .weight_versions
-                .push((weight_version_offset, weight_version));
-        }
-        conversation.segments.push(ConversationSegment::Input {
-            messages: input_messages,
-            tokens: input_tokens,
-        });
-        conversation.segments.push(ConversationSegment::Output {
-            messages: output_messages,
-            tokens: output_tokens,
-            logprobs,
+        conversation.push_node(ConversationNode {
+            id: output_node_id,
+            parent: Some(output_parent_id),
+            segment: ConversationSegment::Output {
+                messages: output_messages,
+                tokens: output_tokens,
+                logprobs,
+            },
+            children: Vec::new(),
+            routed_experts,
+            weight_version,
         });
         true
     }
@@ -351,7 +523,7 @@ impl ConversationStore {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn append_completed_turn(
         &mut self,
-        conversation_id: u64,
+        node_id: u64,
         input_messages: Vec<Value>,
         input_tokens: Vec<u32>,
         output_messages: Vec<Value>,
@@ -360,7 +532,7 @@ impl ConversationStore {
         timestamp: u64,
     ) -> bool {
         self.append_turn(
-            conversation_id,
+            node_id,
             CompletedConversationTurn {
                 input_messages: input_messages.into(),
                 input_tokens,
@@ -473,6 +645,60 @@ mod tests {
     }
 
     #[test]
+    fn exact_internal_input_match_branches_without_retokenizing() {
+        let mut store = store_with_one_conversation();
+        let first_output_id = store.conversations()[0].leaf_paths()[0].last().unwrap().id;
+        assert!(store.append_completed_turn(
+            first_output_id,
+            vec![msg("user", "again")],
+            vec![5, 6],
+            vec![msg("assistant", "blue")],
+            vec![7],
+            vec![-0.7],
+            11,
+        ));
+
+        let incoming = messages(vec![
+            msg("user", "hello"),
+            msg("assistant", "hi"),
+            msg("user", "again"),
+        ]);
+        let matched = store
+            .find_longest_prefix(
+                "g",
+                "model-a",
+                None,
+                ToolCallFormat::QwenToolCall,
+                &incoming,
+            )
+            .unwrap();
+
+        assert_eq!(matched.prefix_len, 3);
+        assert_eq!(matched.tokens, vec![1, 2, 3, 4, 5, 6]);
+
+        assert!(store.append_completed_turn(
+            matched.id,
+            vec![],
+            vec![],
+            vec![msg("assistant", "yellow")],
+            vec![8],
+            vec![-0.8],
+            12,
+        ));
+
+        let conversation = &store.conversations()[0];
+        let paths: Vec<Vec<u32>> = conversation
+            .leaf_paths()
+            .into_iter()
+            .map(|path| Conversation::tokens_for_nodes(&path))
+            .collect();
+        assert_eq!(
+            paths,
+            vec![vec![1, 2, 3, 4, 5, 6, 7], vec![1, 2, 3, 4, 5, 6, 8]]
+        );
+    }
+
+    #[test]
     fn longest_prefix_wins() {
         let mut store = ConversationStore::default();
         store.start_completed_turn(
@@ -564,12 +790,12 @@ mod tests {
         ));
 
         assert_eq!(store.conversations().len(), 2);
-        assert_eq!(store.conversations()[0].id, a_id);
+        assert!(store.conversations()[0].contains_node(a_id));
         assert_eq!(
             store.conversations()[0].flattened_tokens(),
             vec![1, 2, 3, 4]
         );
-        assert_eq!(store.conversations()[1].id, b_id);
+        assert!(store.conversations()[1].contains_node(b_id));
         assert_eq!(store.conversations()[1].flattened_tokens(), vec![10, 20]);
     }
 
@@ -678,7 +904,10 @@ mod tests {
         ));
 
         let conversation = &store.conversations()[0];
-        assert_eq!(conversation.routed_experts, Some(vec![1, 2, 3]));
+        assert_eq!(
+            conversation.leaf_paths()[0].last().unwrap().routed_experts,
+            Some(vec![1, 2, 3])
+        );
         assert_eq!(conversation.flattened_tokens(), vec![1, 2, 3, 4]);
     }
 
@@ -759,7 +988,10 @@ mod tests {
         ));
 
         let conversation = &store.conversations()[0];
-        assert_eq!(conversation.routed_experts, None);
+        assert_eq!(
+            conversation.leaf_paths()[0].last().unwrap().routed_experts,
+            None
+        );
         assert_eq!(conversation.flattened_tokens(), vec![1, 2, 3, 4]);
     }
 

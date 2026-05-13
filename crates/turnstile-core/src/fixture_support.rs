@@ -210,72 +210,234 @@ fn push_weight_version_marker(
     }
 }
 
-fn sequence_for_fixture(fixture: &RequestFixture) -> training::TrainingSequence {
-    let response = parse_sglang_response(fixture);
-    let output_logprobs = output_logprobs_for_response(&response);
-    let input_len = fixture.input_tokens.len();
-    let output_len = response.output_ids.len();
-    let mut tokens = Vec::with_capacity(input_len + output_len);
-    tokens.extend_from_slice(&fixture.input_tokens);
-    tokens.extend_from_slice(&response.output_ids);
-    let mut logprobs = vec![0.0; input_len];
-    logprobs.extend_from_slice(&output_logprobs);
-    let mut mask = vec![false; input_len];
-    mask.extend(std::iter::repeat_n(true, output_len));
-    let mut weight_versions = Vec::new();
-    push_weight_version_marker(
-        &mut weight_versions,
-        0,
-        response.meta_info.weight_version.clone(),
-    );
-    training::TrainingSequence {
-        tokens,
-        logprobs,
-        mask,
-        weight_versions,
-        routed_experts: response.meta_info.routed_experts,
+#[derive(Clone)]
+enum FixtureTrainingSegment {
+    Input {
+        tokens: Vec<u32>,
+    },
+    Output {
+        tokens: Vec<u32>,
+        logprobs: Vec<f64>,
+    },
+}
+
+#[derive(Clone)]
+struct FixtureTrainingNode {
+    parent: Option<usize>,
+    children: Vec<usize>,
+    segment: FixtureTrainingSegment,
+    routed_experts: Option<String>,
+    weight_version: Option<String>,
+}
+
+#[derive(Default)]
+struct FixtureTrainingTree {
+    roots: Vec<usize>,
+    nodes: Vec<FixtureTrainingNode>,
+}
+
+impl FixtureTrainingTree {
+    fn push_node(&mut self, parent: Option<usize>, node: FixtureTrainingNode) -> usize {
+        let index = self.nodes.len();
+        if let Some(parent) = parent {
+            self.nodes[parent].children.push(index);
+        } else {
+            self.roots.push(index);
+        }
+        self.nodes.push(node);
+        index
+    }
+
+    fn path_to_node(&self, index: usize) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut current = Some(index);
+        while let Some(index) = current {
+            path.push(index);
+            current = self.nodes[index].parent;
+        }
+        path.reverse();
+        path
+    }
+
+    fn tokens_for_path(&self, path: &[usize]) -> Vec<u32> {
+        path.iter()
+            .flat_map(|index| match &self.nodes[*index].segment {
+                FixtureTrainingSegment::Input { tokens }
+                | FixtureTrainingSegment::Output { tokens, .. } => tokens.as_slice(),
+            })
+            .copied()
+            .collect()
+    }
+
+    fn find_longest_prefix(
+        &self,
+        input_tokens: &[u32],
+        routed_experts: Option<&str>,
+    ) -> Option<usize> {
+        let mut best = None;
+        let mut best_len = 0;
+
+        for (index, node) in self.nodes.iter().enumerate() {
+            if !fixture_routed_experts_extend_previous(
+                node.routed_experts.as_deref(),
+                routed_experts,
+            ) {
+                continue;
+            }
+
+            let path = self.path_to_node(index);
+            let tokens = self.tokens_for_path(&path);
+            if tokens.len() <= input_tokens.len()
+                && input_tokens.starts_with(&tokens)
+                && tokens.len() > best_len
+            {
+                best = Some(index);
+                best_len = tokens.len();
+            }
+        }
+
+        best
+    }
+
+    fn append_fixture(&mut self, fixture: &RequestFixture) {
+        let response = parse_sglang_response(fixture);
+        let output_logprobs = output_logprobs_for_response(&response);
+        let matched = self.find_longest_prefix(
+            &fixture.input_tokens,
+            response.meta_info.routed_experts.as_deref(),
+        );
+
+        let output_parent = if let Some(index) = matched {
+            let path = self.path_to_node(index);
+            let overlap_len = self.tokens_for_path(&path).len();
+            let new_input = fixture.input_tokens[overlap_len..].to_vec();
+
+            if new_input.is_empty() {
+                index
+            } else {
+                self.push_node(
+                    Some(index),
+                    FixtureTrainingNode {
+                        parent: Some(index),
+                        children: Vec::new(),
+                        segment: FixtureTrainingSegment::Input { tokens: new_input },
+                        routed_experts: self.nodes[index].routed_experts.clone(),
+                        weight_version: None,
+                    },
+                )
+            }
+        } else {
+            self.push_node(
+                None,
+                FixtureTrainingNode {
+                    parent: None,
+                    children: Vec::new(),
+                    segment: FixtureTrainingSegment::Input {
+                        tokens: fixture.input_tokens.clone(),
+                    },
+                    routed_experts: None,
+                    weight_version: None,
+                },
+            )
+        };
+
+        self.push_node(
+            Some(output_parent),
+            FixtureTrainingNode {
+                parent: Some(output_parent),
+                children: Vec::new(),
+                segment: FixtureTrainingSegment::Output {
+                    tokens: response.output_ids,
+                    logprobs: output_logprobs,
+                },
+                routed_experts: response.meta_info.routed_experts,
+                weight_version: response.meta_info.weight_version,
+            },
+        );
+    }
+
+    fn leaf_paths(&self) -> Vec<Vec<usize>> {
+        let mut paths = Vec::new();
+        for root in &self.roots {
+            self.collect_leaf_paths(*root, &mut Vec::new(), &mut paths);
+        }
+        paths
+    }
+
+    fn collect_leaf_paths(&self, index: usize, path: &mut Vec<usize>, paths: &mut Vec<Vec<usize>>) {
+        path.push(index);
+        if self.nodes[index].children.is_empty() {
+            paths.push(path.clone());
+        } else {
+            for child in &self.nodes[index].children {
+                self.collect_leaf_paths(*child, path, paths);
+            }
+        }
+        path.pop();
+    }
+
+    fn sequence_for_path(&self, path: &[usize]) -> training::TrainingSequence {
+        let mut tokens = Vec::new();
+        let mut logprobs = Vec::new();
+        let mut mask = Vec::new();
+        let mut weight_versions = Vec::new();
+        let mut offset = 0;
+        let mut last_input_start = 0;
+
+        for index in path {
+            let node = &self.nodes[*index];
+            match &node.segment {
+                FixtureTrainingSegment::Input {
+                    tokens: input_tokens,
+                } => {
+                    last_input_start = offset;
+                    offset += input_tokens.len();
+                    tokens.extend_from_slice(input_tokens);
+                    logprobs.extend(std::iter::repeat_n(0.0, input_tokens.len()));
+                    mask.extend(std::iter::repeat_n(false, input_tokens.len()));
+                }
+                FixtureTrainingSegment::Output {
+                    tokens: output_tokens,
+                    logprobs: output_logprobs,
+                } => {
+                    push_weight_version_marker(
+                        &mut weight_versions,
+                        last_input_start,
+                        node.weight_version.clone(),
+                    );
+                    offset += output_tokens.len();
+                    tokens.extend_from_slice(output_tokens);
+                    logprobs.extend_from_slice(output_logprobs);
+                    mask.extend(std::iter::repeat_n(true, output_tokens.len()));
+                }
+            }
+        }
+
+        training::TrainingSequence {
+            tokens,
+            logprobs,
+            mask,
+            weight_versions,
+            routed_experts: path
+                .last()
+                .and_then(|index| self.nodes[*index].routed_experts.clone()),
+        }
+    }
+
+    fn sequences(&self) -> Vec<training::TrainingSequence> {
+        self.leaf_paths()
+            .into_iter()
+            .map(|path| self.sequence_for_path(&path))
+            .collect()
     }
 }
 
 fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
-    let mut sequences: Vec<training::TrainingSequence> = Vec::new();
+    let mut tree = FixtureTrainingTree::default();
     for fixture in fixtures {
-        let response = parse_sglang_response(fixture);
-        let output_logprobs = output_logprobs_for_response(&response);
-        let merge_idx = sequences.iter().position(|previous| {
-            fixture.input_tokens.starts_with(&previous.tokens)
-                && fixture_routed_experts_extend_previous(
-                    previous.routed_experts.as_deref(),
-                    response.meta_info.routed_experts.as_deref(),
-                )
-        });
-        if let Some(idx) = merge_idx {
-            let previous = &mut sequences[idx];
-            let overlap_len = previous.tokens.len();
-            let new_input = &fixture.input_tokens[overlap_len..];
-            push_weight_version_marker(
-                &mut previous.weight_versions,
-                overlap_len,
-                response.meta_info.weight_version.clone(),
-            );
-            previous.tokens.extend_from_slice(new_input);
-            previous
-                .logprobs
-                .extend(std::iter::repeat_n(0.0, new_input.len()));
-            previous
-                .mask
-                .extend(std::iter::repeat_n(false, new_input.len()));
-            previous.tokens.extend_from_slice(&response.output_ids);
-            previous.logprobs.extend_from_slice(&output_logprobs);
-            previous
-                .mask
-                .extend(std::iter::repeat_n(true, response.output_ids.len()));
-            previous.routed_experts = response.meta_info.routed_experts;
-        } else {
-            sequences.push(sequence_for_fixture(fixture));
-        }
+        tree.append_fixture(fixture);
     }
-    sequences
+    tree.sequences()
 }
 
 fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {

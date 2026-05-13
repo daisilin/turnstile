@@ -1,0 +1,13 @@
+<|im_start|>system
+You are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>
+<|im_start|>user
+Name one primary color.<|im_end|>
+<|im_start|>assistant
+
+
+
+<|im_end|>
+<|im_start|>user
+Name another one.<|im_end|>
+<|im_start|>assistant
+Yellow is another primary color.<|im_end|>

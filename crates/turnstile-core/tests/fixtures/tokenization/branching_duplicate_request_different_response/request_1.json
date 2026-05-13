@@ -1,0 +1,112 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Name one primary color."
+      }
+    ],
+    "max_tokens": 16,
+    "temperature": 0.0
+  },
+  "response": {
+    "id": "turnstile-fixture-branching_duplicate_request_different_response-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "\n\n\n",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 34,
+      "completion_tokens": 4,
+      "total_tokens": 38
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    675,
+    825,
+    6028,
+    1894,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "\n\n\n",
+    "output_ids": [
+      198,
+      198,
+      198,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-branching_duplicate_request_different_response-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 34,
+      "completion_tokens": 4,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

@@ -54,6 +54,14 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: cd tests/tokenization && uv run --group test pytest
 
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses
+
   mypy:
     runs-on: ubuntu-latest
     steps:

@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use turnstile_core::{
     AppError, Backend, GenerateRequest, GenerateResponse, MetaInfo, ServerConfig, ServerHandle,
+    SglangFinishReason,
 };
 
 struct MockBackend {
     tokenizer: Arc<tokenizers::Tokenizer>,
     responses: Mutex<VecDeque<String>>,
+    finish_reasons: Mutex<VecDeque<Option<SglangFinishReason>>>,
     routed_experts: Mutex<VecDeque<Option<String>>>,
     weight_versions: Mutex<VecDeque<Option<String>>>,
     requests: Mutex<Vec<Vec<u32>>>,
@@ -25,6 +27,7 @@ impl MockBackend {
         Self {
             tokenizer,
             responses: Mutex::new(VecDeque::new()),
+            finish_reasons: Mutex::new(VecDeque::new()),
             routed_experts: Mutex::new(VecDeque::new()),
             weight_versions: Mutex::new(VecDeque::new()),
             requests: Mutex::new(Vec::new()),
@@ -36,6 +39,13 @@ impl MockBackend {
 
     fn enqueue_response(&self, text: &str) {
         self.responses.lock().unwrap().push_back(text.to_string());
+    }
+
+    fn enqueue_finish_reason(&self, finish_reason: SglangFinishReason) {
+        self.finish_reasons
+            .lock()
+            .unwrap()
+            .push_back(Some(finish_reason));
     }
 
     fn enqueue_routed_experts(&self, routed_experts: Option<&str>) {
@@ -99,6 +109,7 @@ impl Backend for MockBackend {
             let output_ids = self.encode(text.as_str());
             let logprobs: Vec<(f64, u32, Option<serde_json::Value>)> =
                 output_ids.iter().map(|&id| (-0.1, id, None)).collect();
+            let finish_reason = self.finish_reasons.lock().unwrap().pop_front().flatten();
             let routed_experts = self.routed_experts.lock().unwrap().pop_front().flatten();
             let weight_version = self.weight_versions.lock().unwrap().pop_front().flatten();
 
@@ -106,6 +117,7 @@ impl Backend for MockBackend {
                 text: Some(text),
                 output_ids,
                 meta_info: MetaInfo {
+                    finish_reason,
                     output_token_logprobs: logprobs,
                     routed_experts,
                     weight_version,
@@ -236,6 +248,14 @@ fn parse_sse_data_lines(body: &str) -> Vec<String> {
         .map(|l| l.unwrap())
         .filter_map(|line| line.strip_prefix("data: ").map(|s| s.to_string()))
         .collect()
+}
+
+fn length_finish_reason(length: u32) -> SglangFinishReason {
+    SglangFinishReason {
+        kind: "length".to_string(),
+        matched: None,
+        length: Some(length),
+    }
 }
 
 #[tokio::test]
@@ -499,6 +519,33 @@ async fn chat_completion() {
     let data2: serde_json::Value = resp2.json().await.expect("invalid response json");
     let id2 = data2["id"].as_str().expect("id should be a string");
     assert_ne!(id, id2, "two responses should have different ids");
+}
+
+#[tokio::test]
+async fn sglang_length_finish_reason_surfaces_in_chat_completion() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("This answer is intentionally unfinished");
+    backend.enqueue_finish_reason(length_finish_reason(4));
+    let (_handle, base_url) = start_server(backend).await;
+
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Write a long answer."}],
+        "max_tokens": 4
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("server not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid response json");
+    assert_eq!(data["choices"][0]["finish_reason"], "length");
 }
 
 #[tokio::test]
@@ -884,6 +931,42 @@ async fn streaming_chat_completion() {
         last_chunk["choices"][0]["finish_reason"].as_str().unwrap(),
         "stop"
     );
+}
+
+#[tokio::test]
+async fn sglang_length_finish_reason_surfaces_in_streaming_chat_completion() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("This streamed answer is intentionally unfinished");
+    backend.enqueue_finish_reason(length_finish_reason(4));
+    let (_handle, base_url) = start_server(backend).await;
+
+    let group = create_group(&base_url).await;
+    let url = format!("{base_url}/group/{group}/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Write a long answer."}],
+        "max_tokens": 4,
+        "stream": true
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("server not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let body_text = resp.text().await.expect("failed to read response body");
+    let data_lines = parse_sse_data_lines(&body_text);
+    let chunks: Vec<serde_json::Value> = data_lines
+        .iter()
+        .filter(|l| *l != "[DONE]")
+        .map(|l| serde_json::from_str(l).expect("SSE data should be valid JSON"))
+        .collect();
+
+    let last_chunk = chunks.last().expect("stream should include finish chunk");
+    assert_eq!(last_chunk["choices"][0]["finish_reason"], "length");
 }
 
 #[tokio::test]

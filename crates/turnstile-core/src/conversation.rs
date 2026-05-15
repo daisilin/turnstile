@@ -217,6 +217,15 @@ impl Conversation {
         path.last().map(|node| node.routed_experts.clone())
     }
 
+    fn path_is_resumable(&self, path: &[usize]) -> bool {
+        path.iter().all(|index| self.nodes[*index].resumable)
+    }
+
+    fn node_is_resumable(&self, node_id: u64) -> bool {
+        self.path_indices_to_node(node_id)
+            .is_some_and(|path| self.path_is_resumable(&path))
+    }
+
     fn push_node(&mut self, node: ConversationNode) {
         if let Some(parent_id) = node.parent {
             let parent_index = self
@@ -238,6 +247,7 @@ pub(crate) struct ConversationNode {
     pub(crate) children: Vec<u64>,
     pub(crate) routed_experts: Option<RoutedExperts>,
     pub(crate) weight_version: Option<String>,
+    pub(crate) resumable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -291,6 +301,7 @@ pub(crate) struct CompletedConversationTurn {
     pub(crate) logprobs: Vec<f64>,
     pub(crate) routed_experts: Option<RoutedExperts>,
     pub(crate) weight_version: Option<String>,
+    pub(crate) output_resumable: bool,
     pub(crate) timestamp: u64,
 }
 
@@ -331,6 +342,9 @@ impl ConversationStore {
                 let Some(path) = conversation.path_indices_to_node(node.id) else {
                     continue;
                 };
+                if !conversation.path_is_resumable(&path) {
+                    continue;
+                }
                 let conversation_messages = conversation.messages_for_path(&path);
                 let prefix_len = conversation_messages.len();
                 if prefix_len > messages.len() || !messages.starts_with(&conversation_messages) {
@@ -373,6 +387,7 @@ impl ConversationStore {
             logprobs,
             routed_experts,
             weight_version,
+            output_resumable,
             timestamp,
         } = turn;
 
@@ -397,6 +412,7 @@ impl ConversationStore {
             children: Vec::new(),
             routed_experts: None,
             weight_version: None,
+            resumable: true,
         });
         conversation.push_node(ConversationNode {
             id: output_node_id,
@@ -409,6 +425,7 @@ impl ConversationStore {
             children: Vec::new(),
             routed_experts,
             weight_version,
+            resumable: output_resumable,
         });
         self.conversations.push(conversation);
 
@@ -423,6 +440,10 @@ impl ConversationStore {
         else {
             return false;
         };
+
+        if !self.conversations[conversation_index].node_is_resumable(node_id) {
+            return false;
+        }
 
         let previous_routed_experts = self.conversations[conversation_index]
             .routed_experts_at(node_id)
@@ -443,6 +464,7 @@ impl ConversationStore {
             logprobs,
             routed_experts,
             weight_version,
+            output_resumable,
             timestamp,
         } = turn;
 
@@ -461,6 +483,7 @@ impl ConversationStore {
                 children: Vec::new(),
                 routed_experts: previous_routed_experts,
                 weight_version: None,
+                resumable: true,
             });
             input_node_id
         };
@@ -480,6 +503,7 @@ impl ConversationStore {
             children: Vec::new(),
             routed_experts,
             weight_version,
+            resumable: output_resumable,
         });
         true
     }
@@ -514,6 +538,7 @@ impl ConversationStore {
                 logprobs,
                 routed_experts: None,
                 weight_version: None,
+                output_resumable: true,
                 timestamp,
             },
         )
@@ -541,6 +566,7 @@ impl ConversationStore {
                 logprobs,
                 routed_experts: None,
                 weight_version: None,
+                output_resumable: true,
                 timestamp,
             },
         )
@@ -752,6 +778,58 @@ mod tests {
     }
 
     #[test]
+    fn non_resumable_output_nodes_are_not_prefix_targets() {
+        let mut store = ConversationStore::default();
+        let output_id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "g".into(),
+                model: "model-a".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "hello")]),
+                input_tokens: vec![1, 2],
+                output_messages: messages(vec![msg("assistant", "partial")]),
+                output_tokens: vec![3],
+                logprobs: vec![-0.3],
+                routed_experts: None,
+                weight_version: None,
+                output_resumable: false,
+                timestamp: 10,
+            },
+        );
+        let incoming = messages(vec![
+            msg("user", "hello"),
+            msg("assistant", "partial"),
+            msg("user", "again"),
+        ]);
+
+        let matched = store
+            .find_longest_prefix(
+                "g",
+                "model-a",
+                None,
+                ToolCallFormat::QwenToolCall,
+                &incoming,
+            )
+            .unwrap();
+
+        assert_ne!(matched.id, output_id);
+        assert_eq!(matched.prefix_len, 1);
+        assert_eq!(matched.tokens, vec![1, 2]);
+        assert!(!store.append_completed_turn(
+            output_id,
+            vec![msg("user", "again")],
+            vec![4],
+            vec![msg("assistant", "done")],
+            vec![5],
+            vec![-0.5],
+            11,
+        ));
+    }
+
+    #[test]
     fn interleaved_conversations_in_one_group_remain_separate() {
         let mut store = ConversationStore::default();
         let a_id = store.start_completed_turn(
@@ -885,6 +963,7 @@ mod tests {
                 logprobs: vec![-0.2],
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 10,
             },
         );
@@ -899,6 +978,7 @@ mod tests {
                 logprobs: vec![-0.4],
                 routed_experts: Some(vec![1, 2, 3]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 11,
             },
         ));
@@ -929,6 +1009,7 @@ mod tests {
                 logprobs: vec![-0.2],
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 10,
             },
         );
@@ -944,6 +1025,7 @@ mod tests {
                 logprobs: vec![-0.4],
                 routed_experts: Some(vec![9, 2, 3]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 11,
             },
         ));
@@ -969,6 +1051,7 @@ mod tests {
                 logprobs: vec![-0.2],
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 10,
             },
         );
@@ -983,6 +1066,7 @@ mod tests {
                 logprobs: vec![-0.4],
                 routed_experts: None,
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 11,
             },
         ));

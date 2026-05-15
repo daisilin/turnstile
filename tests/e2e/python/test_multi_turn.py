@@ -14,22 +14,24 @@ def test_multi_turn_merges(proxy: turnstile.Proxy, group_id: str) -> None:
     turn1 = client.chat.completions.create(
         model=MODEL,
         messages=[
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": "Hello"},
+            {"role": "system", "content": "You are a concise math assistant."},
+            {"role": "user", "content": "What is 2 + 2? Answer with only the number."},
         ],
-        max_tokens=8,
+        max_tokens=32,
+        temperature=0.0,
     )
     assistant_text = turn1.choices[0].message.content
 
     client.chat.completions.create(
         model=MODEL,
         messages=[
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": "Hello"},
+            {"role": "system", "content": "You are a concise math assistant."},
+            {"role": "user", "content": "What is 2 + 2? Answer with only the number."},
             {"role": "assistant", "content": assistant_text},
-            {"role": "user", "content": "Thanks"},
+            {"role": "user", "content": "What is 3 + 3? Answer with only the number."},
         ],
-        max_tokens=8,
+        max_tokens=32,
+        temperature=0.0,
     )
 
     sequences = proxy.get_training_sequences(group_id)
@@ -74,7 +76,8 @@ def test_interleaved_conversations(proxy: turnstile.Proxy, group_id: str) -> Non
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "What is the capital of France?"},
         ],
-        max_tokens=8,
+        max_tokens=32,
+        temperature=0.0,
     )
     a1_text = a1.choices[0].message.content
 
@@ -84,7 +87,8 @@ def test_interleaved_conversations(proxy: turnstile.Proxy, group_id: str) -> Non
             {"role": "system", "content": "You are a math tutor."},
             {"role": "user", "content": "What is 7 times 8?"},
         ],
-        max_tokens=8,
+        max_tokens=32,
+        temperature=0.0,
     )
     b1_text = b1.choices[0].message.content
 
@@ -96,7 +100,8 @@ def test_interleaved_conversations(proxy: turnstile.Proxy, group_id: str) -> Non
             {"role": "assistant", "content": a1_text},
             {"role": "user", "content": "And what about Germany?"},
         ],
-        max_tokens=8,
+        max_tokens=32,
+        temperature=0.0,
     )
 
     client.chat.completions.create(
@@ -107,7 +112,8 @@ def test_interleaved_conversations(proxy: turnstile.Proxy, group_id: str) -> Non
             {"role": "assistant", "content": b1_text},
             {"role": "user", "content": "And 9 times 6?"},
         ],
-        max_tokens=8,
+        max_tokens=32,
+        temperature=0.0,
     )
 
     sequences = proxy.get_training_sequences(group_id)

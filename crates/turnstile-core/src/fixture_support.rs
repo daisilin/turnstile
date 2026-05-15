@@ -148,13 +148,19 @@ pub fn expected_response(
     number: usize,
     req: &CreateChatCompletionRequest,
     input_tokens: &[u32],
-    output_tokens: &[u32],
+    sglang_response: &GenerateResponse,
 ) -> Result<serde_json::Value, String> {
     let state = load_model(&req.model, noop_backend());
+    let output_tokens = &sglang_response.output_ids;
     let text = state
         .tokenizer
         .decode(output_tokens, true)
         .map_err(|e| format!("decode error: {e}"))?;
+    let finish_reason_override = sglang_response
+        .meta_info
+        .finish_reason
+        .as_ref()
+        .and_then(chat::sglang_finish_reason_override);
     serde_json::to_value(chat::build_response_at(
         response_id(case, number),
         &req.model,
@@ -164,6 +170,7 @@ pub fn expected_response(
         output_tokens.len() as u32,
         state.tool_call_format,
         true,
+        finish_reason_override,
     ))
     .map_err(|e| format!("response serialization error: {e}"))
 }
@@ -228,6 +235,7 @@ struct FixtureTrainingNode {
     segment: FixtureTrainingSegment,
     routed_experts: Option<String>,
     weight_version: Option<String>,
+    resumable: bool,
 }
 
 #[derive(Default)]
@@ -269,6 +277,10 @@ impl FixtureTrainingTree {
             .collect()
     }
 
+    fn path_is_resumable(&self, path: &[usize]) -> bool {
+        path.iter().all(|index| self.nodes[*index].resumable)
+    }
+
     fn find_longest_prefix(
         &self,
         input_tokens: &[u32],
@@ -286,6 +298,9 @@ impl FixtureTrainingTree {
             }
 
             let path = self.path_to_node(index);
+            if !self.path_is_resumable(&path) {
+                continue;
+            }
             let tokens = self.tokens_for_path(&path);
             if tokens.len() <= input_tokens.len()
                 && input_tokens.starts_with(&tokens)
@@ -323,6 +338,7 @@ impl FixtureTrainingTree {
                         segment: FixtureTrainingSegment::Input { tokens: new_input },
                         routed_experts: self.nodes[index].routed_experts.clone(),
                         weight_version: None,
+                        resumable: true,
                     },
                 )
             }
@@ -337,10 +353,16 @@ impl FixtureTrainingTree {
                     },
                     routed_experts: None,
                     weight_version: None,
+                    resumable: true,
                 },
             )
         };
 
+        let output_resumable = response
+            .meta_info
+            .finish_reason
+            .as_ref()
+            .is_none_or(|reason| !reason.is_length());
         self.push_node(
             Some(output_parent),
             FixtureTrainingNode {
@@ -352,6 +374,7 @@ impl FixtureTrainingTree {
                 },
                 routed_experts: response.meta_info.routed_experts,
                 weight_version: response.meta_info.weight_version,
+                resumable: output_resumable,
             },
         );
     }

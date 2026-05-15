@@ -404,6 +404,7 @@ mod tests {
                 logprobs: vec![-0.3],
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 0,
             },
         );
@@ -431,6 +432,7 @@ mod tests {
                 logprobs: vec![-0.3],
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 0,
             },
         );
@@ -444,6 +446,7 @@ mod tests {
                 logprobs: vec![-0.5],
                 routed_experts: Some(vec![1, 2, 3]),
                 weight_version: None,
+                output_resumable: true,
                 timestamp: 1,
             },
         ));
@@ -471,6 +474,7 @@ mod tests {
                 logprobs: vec![-0.3],
                 routed_experts: None,
                 weight_version: Some("default".into()),
+                output_resumable: true,
                 timestamp: 0,
             },
         );
@@ -484,6 +488,7 @@ mod tests {
                 logprobs: vec![-0.6],
                 routed_experts: None,
                 weight_version: Some("2".into()),
+                output_resumable: true,
                 timestamp: 1,
             },
         ));

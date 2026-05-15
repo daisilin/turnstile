@@ -36,7 +36,7 @@ pub use backend::Backend;
 pub use error::AppError;
 pub use groups::GroupMetadata;
 pub use server::{ServerConfig, ServerHandle};
-pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams};
+pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams, SglangFinishReason};
 
 fn backend_url_from_env() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())

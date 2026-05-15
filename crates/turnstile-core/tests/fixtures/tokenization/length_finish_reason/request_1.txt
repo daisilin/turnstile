@@ -1,0 +1,6 @@
+<|im_start|>system
+You are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>
+<|im_start|>user
+Write the digits 1 through 100 separated by spaces. Start with 1.<|im_end|>
+<|im_start|>assistant
+1

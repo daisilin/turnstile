@@ -151,10 +151,9 @@ async fn main() {
                     "[{case}/{name}] expected non-empty routed_experts because settings.json enables return_routed_experts"
                 );
             }
-            let output_ids = generate_body.output_ids.clone();
             fixture.sglang_response = generate_value;
             fixture.response =
-                expected_response(&case, number, &req, &fixture.input_tokens, &output_ids)
+                expected_response(&case, number, &req, &fixture.input_tokens, &generate_body)
                     .unwrap_or_else(|e| panic!("[{case}/{name}] building expected response: {e}"));
 
             std::fs::write(
@@ -163,7 +162,7 @@ async fn main() {
             )
             .unwrap_or_else(|e| panic!("[{case}/{name}] writing {}: {e}", path.display()));
             let mut combined = fixture.input_tokens.clone();
-            combined.extend_from_slice(&output_ids);
+            combined.extend_from_slice(&generate_body.output_ids);
             let decoded = decode_tokens(&req.model, &combined, false)
                 .unwrap_or_else(|e| panic!("[{case}/{name}] decoding combined tokens: {e}"));
             std::fs::write(case_dir.join(format!("{name}.txt")), decoded).unwrap_or_else(|e| {

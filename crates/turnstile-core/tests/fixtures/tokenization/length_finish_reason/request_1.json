@@ -1,0 +1,115 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Write the digits 1 through 100 separated by spaces. Start with 1."
+      }
+    ],
+    "max_tokens": 1
+  },
+  "response": {
+    "id": "turnstile-fixture-length_finish_reason-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "1",
+          "role": "assistant"
+        },
+        "finish_reason": "length"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 48,
+      "completion_tokens": 1,
+      "total_tokens": 49
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    7985,
+    279,
+    18509,
+    220,
+    16,
+    1526,
+    220,
+    16,
+    15,
+    15,
+    18663,
+    553,
+    12621,
+    13,
+    5145,
+    448,
+    220,
+    16,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "1",
+    "output_ids": [
+      16
+    ],
+    "meta_info": {
+      "id": "d83c18f7008b42b98ddae5c464f2ed26",
+      "finish_reason": {
+        "type": "length",
+        "length": 1
+      },
+      "prompt_tokens": 48,
+      "weight_version": "default",
+      "total_retractions": 0,
+      "input_token_logprobs": [],
+      "output_token_logprobs": [
+        [
+          -0.10462621599435806,
+          16,
+          null
+        ]
+      ],
+      "output_token_logprobs_length": 1,
+      "reasoning_tokens": 0,
+      "completion_tokens": 1,
+      "cached_tokens": 0,
+      "cached_tokens_details": null,
+      "dp_rank": null,
+      "e2e_latency": 0.188167117012199,
+      "response_sent_to_client_ts": 1778803209.6522772
+    }
+  }
+}

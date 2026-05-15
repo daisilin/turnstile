@@ -1,0 +1,196 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Write the digits 1 through 100 separated by spaces. Start with 1."
+      },
+      {
+        "role": "assistant",
+        "content": "1"
+      },
+      {
+        "role": "user",
+        "content": "Continue with the next digits. Start at 2 and stop after 5."
+      }
+    ],
+    "max_tokens": 16,
+    "temperature": 0.0
+  },
+  "response": {
+    "id": "turnstile-fixture-length_finish_reason_followup-2",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "2 3 4 5",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 75,
+      "completion_tokens": 8,
+      "total_tokens": 83
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    7985,
+    279,
+    18509,
+    220,
+    16,
+    1526,
+    220,
+    16,
+    15,
+    15,
+    18663,
+    553,
+    12621,
+    13,
+    5145,
+    448,
+    220,
+    16,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    16,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    23526,
+    448,
+    279,
+    1790,
+    18509,
+    13,
+    5145,
+    518,
+    220,
+    17,
+    323,
+    2936,
+    1283,
+    220,
+    20,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "2 3 4 5",
+    "output_ids": [
+      17,
+      220,
+      18,
+      220,
+      19,
+      220,
+      20,
+      151645
+    ],
+    "meta_info": {
+      "id": "521fd75b021347ab8c112ddddc9c5c9b",
+      "finish_reason": {
+        "type": "stop",
+        "matched": 151645
+      },
+      "prompt_tokens": 75,
+      "weight_version": "default",
+      "total_retractions": 0,
+      "input_token_logprobs": [],
+      "output_token_logprobs": [
+        [
+          -0.27826249599456787,
+          17,
+          null
+        ],
+        [
+          -0.06552212685346603,
+          220,
+          null
+        ],
+        [
+          -0.02542014047503471,
+          18,
+          null
+        ],
+        [
+          -0.0004210777406115085,
+          220,
+          null
+        ],
+        [
+          -0.0008432884933426976,
+          19,
+          null
+        ],
+        [
+          -0.0006748544401489198,
+          220,
+          null
+        ],
+        [
+          -0.001608507940545678,
+          20,
+          null
+        ],
+        [
+          -0.009445619769394398,
+          151645,
+          null
+        ]
+      ],
+      "output_token_logprobs_length": 8,
+      "reasoning_tokens": 0,
+      "completion_tokens": 8,
+      "cached_tokens": 74,
+      "cached_tokens_details": {
+        "device": 74,
+        "host": 0
+      },
+      "dp_rank": null,
+      "e2e_latency": 0.27012110099894926,
+      "response_sent_to_client_ts": 1778806815.3471284
+    }
+  }
+}

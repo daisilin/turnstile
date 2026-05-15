@@ -24,7 +24,7 @@ use crate::conversation::{
 use crate::error::AppError;
 use crate::output::{ToolCallFormat, parse_tool_calls};
 use crate::routed_experts::RoutedExperts;
-use crate::sglang::{GenerateRequest, SamplingParams};
+use crate::sglang::{GenerateRequest, SamplingParams, SglangFinishReason};
 use crate::tool_calls::ParsedOutput;
 use crate::{AppState, GroupId, routed_experts};
 
@@ -183,8 +183,18 @@ struct BackendResult {
     logprobs: Vec<f64>,
     routed_experts: Option<RoutedExperts>,
     weight_version: Option<String>,
+    finish_reason_override: Option<FinishReason>,
+    output_resumable: bool,
     rendered_prompt: String,
     pending_turn: PendingConversationTurn,
+}
+
+pub(crate) fn sglang_finish_reason_override(reason: &SglangFinishReason) -> Option<FinishReason> {
+    if reason.is_length() {
+        Some(FinishReason::Length)
+    } else {
+        None
+    }
 }
 
 struct BackendAbortOnDrop {
@@ -482,11 +492,40 @@ fn prepare_stateful_input(
             return Ok((input_ids, rendered_prompt, pending_turn));
         }
 
+        let (rendered_prompt, input_ids) = render_and_tokenize(state, messages, tools_json)?;
+        if input_ids.starts_with(&matched.tokens) {
+            let suffix_tokens = input_ids[matched.tokens.len()..].to_vec();
+            let pending_turn = PendingConversationTurn {
+                target: ConversationTarget::Append(matched.id),
+                group_id: group_id.0.clone(),
+                model: req.model.clone(),
+                tools: tools_json.cloned(),
+                tool_call_format: state.tool_call_format,
+                all_input_messages,
+                input_messages: suffix_messages,
+                input_tokens: suffix_tokens,
+                full_input_tokens: input_ids.clone(),
+            };
+            return Ok((input_ids, rendered_prompt, pending_turn));
+        }
+
         tracing::debug!(
             group_id = %group_id.0,
             model = %req.model,
             "conversation prefix matched but suffix shape is unsupported; starting a new conversation"
         );
+        let pending_turn = PendingConversationTurn {
+            target: ConversationTarget::New,
+            group_id: group_id.0.clone(),
+            model: req.model.clone(),
+            tools: tools_json.cloned(),
+            tool_call_format: state.tool_call_format,
+            all_input_messages: all_input_messages.clone(),
+            input_messages: all_input_messages,
+            input_tokens: input_ids.clone(),
+            full_input_tokens: input_ids.clone(),
+        };
+        return Ok((input_ids, rendered_prompt, pending_turn));
     }
 
     let (prompt, input_ids) = render_and_tokenize(state, messages, tools_json)?;
@@ -579,6 +618,12 @@ async fn call_backend(
     let backend_latency_ms = backend_start.elapsed().as_millis() as u64;
     tracing::Span::current().record("backend_latency_ms", backend_latency_ms);
 
+    let finish_reason_override = gen_data
+        .meta_info
+        .finish_reason
+        .as_ref()
+        .and_then(sglang_finish_reason_override);
+    let output_resumable = !matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
     let weight_version = gen_data.meta_info.weight_version.clone();
     let output_ids = gen_data.output_ids;
     let routed_experts = gen_data
@@ -616,6 +661,8 @@ async fn call_backend(
         logprobs,
         routed_experts,
         weight_version,
+        finish_reason_override,
+        output_resumable,
         rendered_prompt,
         pending_turn,
     })
@@ -674,6 +721,7 @@ fn record_conversation_turn(
             logprobs: result.logprobs.clone(),
             routed_experts: result.routed_experts.clone(),
             weight_version: result.weight_version.clone(),
+            output_resumable: result.output_resumable,
             timestamp,
         };
 
@@ -743,8 +791,13 @@ pub(crate) fn build_response_at(
     completion_tokens: u32,
     tool_call_format: ToolCallFormat,
     seeded: bool,
+    finish_reason_override: Option<FinishReason>,
 ) -> CreateChatCompletionResponse {
-    let chunks = build_stream_chunks(&id, model, created, text, tool_call_format, seeded);
+    let mut parsed = parse_tool_calls(text, tool_call_format, seeded);
+    if let Some(finish_reason) = finish_reason_override {
+        parsed.finish_reason = finish_reason;
+    }
+    let chunks = build_stream_chunks_from_parsed(&id, model, created, &parsed);
     accumulate_chunks(
         &id,
         model,
@@ -796,7 +849,10 @@ async fn complete(
         .tokenizer
         .decode(&result.output_ids, true)
         .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
-    let parsed_output = parse_tool_calls(&output_text, state.tool_call_format, seeded);
+    let mut parsed_output = parse_tool_calls(&output_text, state.tool_call_format, seeded);
+    if let Some(finish_reason) = result.finish_reason_override {
+        parsed_output.finish_reason = finish_reason;
+    }
     let assistant_messages = canonical_assistant_messages(&parsed_output, state.tool_call_format)?;
 
     record_conversation_turn(state, &result, assistant_messages);
@@ -864,20 +920,6 @@ fn format_stream(cr: CompletionResult) -> Response {
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
-}
-
-#[allow(deprecated)]
-#[cfg_attr(not(test), allow(dead_code))]
-fn build_stream_chunks(
-    id: &str,
-    model: &str,
-    created: u32,
-    text: &str,
-    tool_call_format: ToolCallFormat,
-    seeded: bool,
-) -> Vec<CreateChatCompletionStreamResponse> {
-    let parsed = parse_tool_calls(text, tool_call_format, seeded);
-    build_stream_chunks_from_parsed(id, model, created, &parsed)
 }
 
 #[allow(deprecated)]

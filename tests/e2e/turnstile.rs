@@ -92,6 +92,31 @@ async fn chat_completion() {
 }
 
 #[tokio::test]
+async fn length_finish_reason_passthrough() {
+    let base = turnstile_url();
+    let group = create_group(&base).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Write the digits 1 through 100 separated by spaces. Start with 1."}
+        ],
+        "max_tokens": 1
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 200);
+
+    let data: serde_json::Value = resp.json().await.expect("invalid response json");
+    assert_eq!(data["choices"][0]["finish_reason"], "length");
+}
+
+#[tokio::test]
 async fn training_sequences_filtered_by_group() {
     let base = turnstile_url();
     let group = create_group(&base).await;
@@ -100,7 +125,8 @@ async fn training_sequences_filtered_by_group() {
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [{"role": "user", "content": "Hi"}],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let client = reqwest::Client::new();
     let resp = client
@@ -178,10 +204,11 @@ async fn multi_turn_merges_into_single_sequence() {
     let body1 = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": "Hello"}
+            {"role": "system", "content": "You are a concise math assistant."},
+            {"role": "user", "content": "What is 2 + 2? Answer with only the number."}
         ],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let resp1 = client
         .post(&completion_url)
@@ -200,12 +227,13 @@ async fn multi_turn_merges_into_single_sequence() {
     let body2 = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": "Hello"},
+            {"role": "system", "content": "You are a concise math assistant."},
+            {"role": "user", "content": "What is 2 + 2? Answer with only the number."},
             {"role": "assistant", "content": assistant_text},
-            {"role": "user", "content": "Thanks"}
+            {"role": "user", "content": "What is 3 + 3? Answer with only the number."}
         ],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let resp2 = client
         .post(&completion_url)
@@ -282,7 +310,8 @@ async fn interleaved_conversations_produce_separate_sequences() {
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "What is the capital of France?"}
         ],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let a1_resp = client
         .post(&completion_url)
@@ -304,7 +333,8 @@ async fn interleaved_conversations_produce_separate_sequences() {
             {"role": "system", "content": "You are a math tutor."},
             {"role": "user", "content": "What is 7 times 8?"}
         ],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let b1_resp = client
         .post(&completion_url)
@@ -328,7 +358,8 @@ async fn interleaved_conversations_produce_separate_sequences() {
             {"role": "assistant", "content": a1_assistant},
             {"role": "user", "content": "And what about Germany?"}
         ],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let a2_resp = client
         .post(&completion_url)
@@ -347,7 +378,8 @@ async fn interleaved_conversations_produce_separate_sequences() {
             {"role": "assistant", "content": b1_assistant},
             {"role": "user", "content": "And 9 times 6?"}
         ],
-        "max_tokens": 8
+        "max_tokens": 32,
+        "temperature": 0.0
     });
     let b2_resp = client
         .post(&completion_url)

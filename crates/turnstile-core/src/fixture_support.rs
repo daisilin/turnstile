@@ -402,7 +402,7 @@ impl FixtureTrainingTree {
     fn sequence_for_path(&self, path: &[usize]) -> training::TrainingSequence {
         let mut tokens = Vec::new();
         let mut logprobs = Vec::new();
-        let mut mask = Vec::new();
+        let mut segment_info = Vec::new();
         let mut weight_versions = Vec::new();
         let mut offset = 0;
         let mut last_input_start = 0;
@@ -417,7 +417,7 @@ impl FixtureTrainingTree {
                     offset += input_tokens.len();
                     tokens.extend_from_slice(input_tokens);
                     logprobs.extend(std::iter::repeat_n(0.0, input_tokens.len()));
-                    mask.extend(std::iter::repeat_n(false, input_tokens.len()));
+                    training::push_segment_info(&mut segment_info, false, input_tokens.len());
                 }
                 FixtureTrainingSegment::Output {
                     tokens: output_tokens,
@@ -431,7 +431,7 @@ impl FixtureTrainingTree {
                     offset += output_tokens.len();
                     tokens.extend_from_slice(output_tokens);
                     logprobs.extend_from_slice(output_logprobs);
-                    mask.extend(std::iter::repeat_n(true, output_tokens.len()));
+                    training::push_segment_info(&mut segment_info, true, output_tokens.len());
                 }
             }
         }
@@ -439,7 +439,7 @@ impl FixtureTrainingTree {
         training::TrainingSequence {
             tokens,
             logprobs,
-            mask,
+            segment_info,
             weight_versions,
             routed_experts: path
                 .last()

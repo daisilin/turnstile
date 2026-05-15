@@ -2,7 +2,7 @@ import openai
 
 import turnstile
 
-from conftest import MODEL
+from conftest import MODEL, segment_mask
 
 
 def test_tool_call_conversation(
@@ -60,10 +60,9 @@ def test_tool_call_conversation(
     assert len(sequences) > 0, "should have at least one training sequence"
 
     seq = sequences[0]
-    assert len(seq.mask) == len(seq.tokens)
     assert len(seq.tokens) > 0
 
-    output_count = sum(1 for m in seq.mask if m)
+    output_count = sum(1 for m in segment_mask(seq) if m)
     assert output_count > 0, "should have output tokens"
 
 

@@ -83,46 +83,15 @@
         -0.1,
         -0.1
       ],
-      "mask": [
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-        true
+      "segment_info": [
+        [
+          false,
+          35
+        ],
+        [
+          true,
+          4
+        ]
       ],
       "weight_versions": [
         [

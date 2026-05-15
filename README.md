@@ -6,12 +6,12 @@
 
 **Token-level rollout capture for RL training of LLM agents.**
 
-Turnstile is a proxy that sits between an agent orchestrator and an inference backend. To the orchestrator it looks like a normal OpenAI Chat Completions API. To the trainer, it exposes the token sequences, response masks, and log-probabilities you actually need to update a model. It closes the gap between agent rollout frameworks and RL training frameworks without requiring either side to change.
+Turnstile is a proxy that sits between an agent orchestrator and an inference backend. To the orchestrator it looks like a normal OpenAI Chat Completions API. To the trainer, it exposes token sequences, trainable token segments, and log-probabilities you actually need to update a model. It closes the gap between agent rollout frameworks and RL training frameworks without requiring either side to change.
 
 - **Drop-in proxy.** Any orchestrator that speaks the OpenAI Chat Completions API works — [Strands](https://github.com/strands-agents/sdk-python), [OpenHands](https://github.com/All-Hands-AI/OpenHands), or your own harness. No SDK changes or special clients needed.
 - **Token-level capture.** Records exact prompt/output token IDs and per-token logprobs straight from the backend, so training sees the same tokens the model saw.
-- **Prefix-aware sequence collapsing.** Multi-turn agent loops collapse into one contiguous sequence with a trainable mask instead of N redundant copies of the history.
-- **Generic training schema.** Exports `(tokens, mask, logprobs)`. Framework-specific conversion (SLIME, etc.) lives in client-side adapters, not in the proxy.
+- **Prefix-aware sequence collapsing.** Multi-turn agent loops collapse into one contiguous sequence with output/input segment metadata instead of N redundant copies of the history.
+- **Generic training schema.** Exports `(tokens, segment_info, logprobs)`. Framework-specific conversion (SLIME, etc.) lives in client-side adapters, not in the proxy.
 - **Pluggable frontend and backend.** OpenAI Chat Completions on the front, sglang on the back today — both interfaces are designed to grow.
 - **Embeddable.** Run as a standalone server, or drop it into a Python training script via PyO3 bindings and get in-process access to training data.
 
@@ -20,7 +20,7 @@ Turnstile is a proxy that sits between an agent orchestrator and an inference ba
 RL training for LLM agents splits into two phases handled by different systems:
 
 1. **Rollout** — an agent attempts a task. Orchestrators like [Strands](https://github.com/strands-agents/sdk-python), [OpenHands](https://github.com/All-Hands-AI/OpenHands), and others drive this through an OpenAI-compatible chat API.
-2. **Training** — a model is updated on what happened. Frameworks like [SLIME](https://github.com/huggingface/slime) need token sequences, masks distinguishing model output from environment input, and log-probabilities.
+2. **Training** — a model is updated on what happened. Frameworks like [SLIME](https://github.com/huggingface/slime) need token sequences, model-output boundaries, and log-probabilities.
 
 The orchestrator talks to a black-box chat API. The trainer needs the stuff that black box hides. The agent doesn't know — or need to know — the exact tokens its model saw, but the trainer can't update weights without them. Teams end up writing custom adapters, forking orchestrators, or piping brittle log scraping into training — and nobody owns the gap. Turnstile owns it, so neither the orchestrator nor the trainer has to change.
 
@@ -33,7 +33,7 @@ flowchart LR
     Orchestrator["Orchestrator\n(any OpenAI-compatible)"]
     Turnstile["Turnstile\n(proxy)"]
     Engine["Inference Engine\n(sglang, vllm)"]
-    Data["Training-ready\nsequences + masks"]
+    Data["Training-ready\nsequences + segments"]
     Training["RL Training\n(SLIME, etc.)"]
 
     Orchestrator -- "OpenAI API" --> Turnstile
@@ -80,7 +80,7 @@ with turnstile.Proxy(
     # At the end of the episode, pull training data in-process.
     for seq in proxy.get_training_sequences(group_id):
         tokens   = seq.tokens     # list[int]
-        mask     = seq.mask       # list[bool]  — True where the model generated
+        segments = seq.segment_info  # list[tuple[bool, int]] — (is_output, length)
         logprobs = seq.logprobs   # list[float] — 0.0 at input positions
         versions = seq.weight_versions  # list[tuple[int, str]]
 ```
@@ -93,23 +93,23 @@ Prefer a standalone server? Run `turnstile` as a service, create a group with `P
 
 Turnstile handles the two shapes agent rollouts actually take:
 
-**Prefix-overlapping turns (the common multi-turn agent shape).** Each turn's prompt is the full conversation history plus new environment tokens, so turn N+1's input is a suffix extension of turn N's full sequence. Turnstile detects the overlap and collapses every turn into one contiguous sequence with a trainable mask:
+**Prefix-overlapping turns (the common multi-turn agent shape).** Each turn's prompt is the full conversation history plus new environment tokens, so turn N+1's input is a suffix extension of turn N's full sequence. Turnstile detects the overlap and collapses every turn into one contiguous sequence with segment metadata:
 
 ```
 tokens: [sys] [usr] [ast] [ast] [ast] [env] [env] [ast] [ast] [ast] [env] [ast] [ast] ...
-mask:    0     0     1     1     1     0     0     1     1     1     0     1     1   ...
+segment_info: [[false, 2], [true, 3], [false, 2], [true, 3], [false, 1], [true, 2], ...]
 ```
 
-`1` = model-generated (trainable), `0` = environment/user input (masked). This eliminates the N redundant copies of the conversation prefix you'd get from recording each turn independently, and produces exactly the shape an RL trainer expects.
+`true` segments are model-generated and trainable; `false` segments are environment/user input. This eliminates the N redundant copies of the conversation prefix you'd get from recording each turn independently, and produces exactly the shape an RL trainer expects.
 
-**Non-overlapping turns.** When turns don't share a prefix — independent requests within an episode, or an orchestrator that rewrites context between turns — collapsing isn't possible. Turnstile returns multiple independent sequences per episode, each with its own mask, and the trainer treats them as separate examples.
+**Non-overlapping turns.** When turns don't share a prefix — independent requests within an episode, or an orchestrator that rewrites context between turns — collapsing isn't possible. Turnstile returns multiple independent sequences per episode, each with its own segment metadata, and the trainer treats them as separate examples.
 
 ## Training data schema
 
 One schema for every backend and every trainer:
 
 - **`tokens`** — the full collapsed token sequence for the episode (or sequence segment).
-- **`mask`** — boolean per-token mask; `true` means model-generated (trainable).
+- **`segment_info`** — run-length encoded `[is_output, length]` pairs, e.g. `[[false, 41], [true, 12]]`.
 - **`logprobs`** — per-token log-probabilities; `0.0` at input positions, actual backend values at generated positions.
 - **`weight_versions`** — token offsets where SGLang reported a new backend weight version for the turn, e.g. `[[0, "default"], [41, "2"]]`.
 - **`routed_experts`** — optional base64-encoded SGLang MoE routing payload for R3 routing replay. Enable it with `TURNSTILE_RETURN_ROUTED_EXPERTS=true` or `turnstile.Proxy(..., return_routed_experts=True)`. Downstream training decodes it as int32 expert IDs and reshapes it with the model's `(num_layers, top_k)`.

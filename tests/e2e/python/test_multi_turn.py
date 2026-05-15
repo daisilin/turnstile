@@ -2,7 +2,7 @@ import openai
 
 import turnstile
 
-from conftest import MODEL
+from conftest import MODEL, segment_mask
 
 
 def test_multi_turn_merges(proxy: turnstile.Proxy, group_id: str) -> None:
@@ -40,8 +40,7 @@ def test_multi_turn_merges(proxy: turnstile.Proxy, group_id: str) -> None:
     )
 
     seq = sequences[0]
-    mask = seq.mask
-    assert len(mask) == len(seq.tokens)
+    mask = segment_mask(seq)
     assert len(seq.logprobs) == len(seq.tokens)
 
     first_true = mask.index(True)
@@ -122,8 +121,7 @@ def test_interleaved_conversations(proxy: turnstile.Proxy, group_id: str) -> Non
     )
 
     for i, seq in enumerate(sequences):
-        mask = seq.mask
-        assert len(mask) == len(seq.tokens)
+        mask = segment_mask(seq)
         assert len(seq.logprobs) == len(seq.tokens)
 
         first_true = mask.index(True)

@@ -4,7 +4,7 @@ import openai
 
 import turnstile
 
-from conftest import MODEL
+from conftest import MODEL, segment_mask
 
 
 def test_chat_completion(proxy: turnstile.Proxy, oai: openai.OpenAI, group_id: str) -> None:
@@ -26,14 +26,14 @@ def test_chat_completion(proxy: turnstile.Proxy, oai: openai.OpenAI, group_id: s
 
     seq = sequences[0]
     assert len(seq.tokens) > 0
-    assert len(seq.mask) == len(seq.tokens)
     assert len(seq.logprobs) == len(seq.tokens)
 
-    first_true = seq.mask.index(True)
+    mask = segment_mask(seq)
+    first_true = mask.index(True)
     assert first_true > 0, "should have input tokens"
-    assert first_true < len(seq.mask), "should have output tokens"
+    assert first_true < len(mask), "should have output tokens"
 
-    for i, m in enumerate(seq.mask):
+    for i, m in enumerate(mask):
         if i < first_true:
             assert m is False, f"mask[{i}] should be False (input)"
         else:

@@ -40,7 +40,7 @@ class TestGetTrainingSequences:
                         {
                             "tokens": [10, 20, 30, 40, 50],
                             "logprobs": [-0.5, -1.2, -0.3],
-                            "mask": [False, False, True, True, True],
+                            "segment_info": [[False, 2], [True, 3]],
                             "weight_versions": [[0, "default"], [3, "2"]],
                             "routed_experts": "AQAAAAIAAAA=",
                         }
@@ -55,7 +55,7 @@ class TestGetTrainingSequences:
                 TrainingSequence(
                     tokens=[10, 20, 30, 40, 50],
                     logprobs=[-0.5, -1.2, -0.3],
-                    mask=[False, False, True, True, True],
+                    segment_info=[(False, 2), (True, 3)],
                     weight_versions=[(0, "default"), (3, "2")],
                     routed_experts="AQAAAAIAAAA=",
                 )
@@ -74,12 +74,12 @@ class TestGetTrainingSequences:
                         {
                             "tokens": [1, 2, 3],
                             "logprobs": [-0.1],
-                            "mask": [False, False, True],
+                            "segment_info": [[False, 2], [True, 1]],
                         },
                         {
                             "tokens": [4, 5, 6, 7],
                             "logprobs": [-0.2, -0.3],
-                            "mask": [False, False, True, True],
+                            "segment_info": [[False, 2], [True, 2]],
                         },
                     ]
                 },

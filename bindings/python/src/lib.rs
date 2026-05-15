@@ -9,7 +9,7 @@ pub struct TrainingSequence {
     #[pyo3(get)]
     pub logprobs: Vec<f64>,
     #[pyo3(get)]
-    pub mask: Vec<bool>,
+    pub segment_info: Vec<(bool, usize)>,
     #[pyo3(get)]
     pub weight_versions: Vec<(usize, String)>,
     #[pyo3(get)]
@@ -20,10 +20,10 @@ pub struct TrainingSequence {
 impl TrainingSequence {
     fn __repr__(&self) -> String {
         format!(
-            "TrainingSequence(tokens={}, logprobs={}, mask={}, weight_versions={}, routed_experts={})",
+            "TrainingSequence(tokens={}, logprobs={}, segment_info={}, weight_versions={}, routed_experts={})",
             format_vec_short(&self.tokens),
             format_vec_short(&self.logprobs),
-            format_vec_short(&self.mask),
+            format_vec_short(&self.segment_info),
             format_vec_short(&self.weight_versions),
             format_option_str_short(&self.routed_experts),
         )

@@ -250,6 +250,43 @@ fn parse_sse_data_lines(body: &str) -> Vec<String> {
         .collect()
 }
 
+fn mask_from_segment_info(seq: &serde_json::Value) -> Vec<bool> {
+    assert!(seq.get("mask").is_none(), "mask should not be serialized");
+    let token_count = seq["tokens"]
+        .as_array()
+        .expect("tokens should be array")
+        .len();
+    let segment_info = seq["segment_info"]
+        .as_array()
+        .expect("segment_info should be array");
+
+    let mut mask = Vec::new();
+    let mut previous = None;
+    for segment in segment_info {
+        let segment = segment
+            .as_array()
+            .expect("segment_info entries should be arrays");
+        assert_eq!(segment.len(), 2, "segment_info entries should be pairs");
+        let is_output = segment[0]
+            .as_bool()
+            .expect("segment_info is_output should be bool");
+        let len = segment[1]
+            .as_u64()
+            .expect("segment_info length should be integer") as usize;
+        assert!(len > 0, "segment_info length should be positive");
+        assert_ne!(
+            previous,
+            Some(is_output),
+            "adjacent segment_info runs should merge"
+        );
+        mask.extend(std::iter::repeat_n(is_output, len));
+        previous = Some(is_output);
+    }
+
+    assert_eq!(mask.len(), token_count);
+    mask
+}
+
 fn length_finish_reason(length: u32) -> SglangFinishReason {
     SglangFinishReason {
         kind: "length".to_string(),
@@ -1008,24 +1045,24 @@ async fn training_sequences_filtered_by_group() {
     let logprobs = seq["logprobs"]
         .as_array()
         .expect("logprobs should be array");
-    let mask = seq["mask"].as_array().expect("mask should be array");
+    let mask = mask_from_segment_info(seq);
 
     assert!(!tokens.is_empty());
     assert_eq!(mask.len(), tokens.len());
     assert_eq!(logprobs.len(), tokens.len());
 
-    let input_count = mask.iter().filter(|m| m.as_bool() == Some(false)).count();
-    let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
+    let input_count = mask.iter().filter(|&&m| !m).count();
+    let output_count = mask.iter().filter(|&&m| m).count();
     assert!(input_count > 0, "should have input tokens");
     assert!(output_count > 0, "should have output tokens");
 
     // mask should be contiguous: all false then all true
-    let first_true = mask.iter().position(|m| m.as_bool() == Some(true)).unwrap();
+    let first_true = mask.iter().position(|&m| m).unwrap();
     for (i, m) in mask.iter().enumerate() {
         if i < first_true {
-            assert_eq!(m.as_bool(), Some(false), "mask[{i}] should be false");
+            assert!(!m, "mask[{i}] should be false");
         } else {
-            assert_eq!(m.as_bool(), Some(true), "mask[{i}] should be true");
+            assert!(*m, "mask[{i}] should be true");
         }
     }
 
@@ -1137,7 +1174,7 @@ async fn multi_turn_merges_into_single_sequence() {
     );
 
     let seq = &sequences[0];
-    let mask = seq["mask"].as_array().expect("mask should be array");
+    let mask = mask_from_segment_info(seq);
     let tokens = seq["tokens"].as_array().expect("tokens should be array");
     let logprobs = seq["logprobs"]
         .as_array()
@@ -1147,18 +1184,14 @@ async fn multi_turn_merges_into_single_sequence() {
     assert_eq!(logprobs.len(), tokens.len());
 
     // Mask should have two output regions separated by a false region
-    let first_true = mask.iter().position(|m| m.as_bool() == Some(true)).unwrap();
-    let false_after_first_output = mask[first_true..]
-        .iter()
-        .position(|m| m.as_bool() == Some(false));
+    let first_true = mask.iter().position(|&m| m).unwrap();
+    let false_after_first_output = mask[first_true..].iter().position(|&m| !m);
     assert!(
         false_after_first_output.is_some(),
         "mask should have a false region between two output regions"
     );
     let gap_start = first_true + false_after_first_output.unwrap();
-    let second_true = mask[gap_start..]
-        .iter()
-        .position(|m| m.as_bool() == Some(true));
+    let second_true = mask[gap_start..].iter().position(|&m| m);
     assert!(
         second_true.is_some(),
         "mask should have a second output region after the gap"
@@ -1277,7 +1310,7 @@ async fn interleaved_conversations_produce_separate_sequences() {
 
     // Each should have two output regions
     for (i, seq) in sequences.iter().enumerate() {
-        let mask = seq["mask"].as_array().unwrap();
+        let mask = mask_from_segment_info(seq);
         let tokens = seq["tokens"].as_array().unwrap();
         let logprobs = seq["logprobs"].as_array().unwrap();
 
@@ -1286,19 +1319,15 @@ async fn interleaved_conversations_produce_separate_sequences() {
 
         let first_true = mask
             .iter()
-            .position(|m| m.as_bool() == Some(true))
+            .position(|&m| m)
             .unwrap_or_else(|| panic!("sequence {i} should have output tokens"));
-        let false_after = mask[first_true..]
-            .iter()
-            .position(|m| m.as_bool() == Some(false));
+        let false_after = mask[first_true..].iter().position(|&m| !m);
         assert!(
             false_after.is_some(),
             "sequence {i} should have a gap between output regions"
         );
         let gap_start = first_true + false_after.unwrap();
-        let second_true = mask[gap_start..]
-            .iter()
-            .position(|m| m.as_bool() == Some(true));
+        let second_true = mask[gap_start..].iter().position(|&m| m);
         assert!(
             second_true.is_some(),
             "sequence {i} should have a second output region"
@@ -1455,14 +1484,14 @@ async fn streaming_records_training_data() {
 
     let seq = &sequences[0];
     let tokens = seq["tokens"].as_array().unwrap();
-    let mask = seq["mask"].as_array().unwrap();
+    let mask = mask_from_segment_info(seq);
     let logprobs = seq["logprobs"].as_array().unwrap();
 
     assert!(!tokens.is_empty());
     assert_eq!(mask.len(), tokens.len());
     assert_eq!(logprobs.len(), tokens.len());
 
-    let output_count = mask.iter().filter(|m| m.as_bool() == Some(true)).count();
+    let output_count = mask.iter().filter(|&&m| m).count();
     assert!(output_count > 0, "should have output tokens");
 }
 

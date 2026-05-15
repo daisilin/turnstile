@@ -2,7 +2,7 @@ import openai
 
 import turnstile
 
-from conftest import MODEL
+from conftest import MODEL, segment_mask
 
 
 def test_streaming_response(oai: openai.OpenAI) -> None:
@@ -57,10 +57,10 @@ def test_streaming_records_training_data(
 
     seq = sequences[0]
     assert len(seq.tokens) > 0
-    assert len(seq.mask) == len(seq.tokens)
     assert len(seq.logprobs) == len(seq.tokens)
 
-    input_count = sum(1 for m in seq.mask if not m)
-    output_count = sum(1 for m in seq.mask if m)
+    mask = segment_mask(seq)
+    input_count = sum(1 for m in mask if not m)
+    output_count = sum(1 for m in mask if m)
     assert input_count > 0, "should have input tokens"
     assert output_count > 0, "should have output tokens"

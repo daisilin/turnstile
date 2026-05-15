@@ -21,7 +21,7 @@ RUST_TRAINING_RS = (
 RUST_TO_PYTHON_TYPE = {
     "Vec<u32>": "list[int]",
     "Vec<f64>": "list[float]",
-    "Vec<bool>": "list[bool]",
+    "Vec<SegmentInfo>": "list[tuple[bool, int]]",
     "Vec<(usize, String)>": "list[tuple[int, str]]",
     "Option<String>": "str | None",
     "Vec<TrainingSequence>": "list[turnstile.types.TrainingSequence]",
@@ -48,19 +48,27 @@ class TestTrainingSequence:
         seq = TrainingSequence(
             tokens=[1, 2, 3, 4, 5],
             logprobs=[-0.5, -1.2, -0.3],
-            mask=[False, False, True, True, True],
+            segment_info=[(False, 2), (True, 3)],
         )
         assert seq.tokens == [1, 2, 3, 4, 5]
         assert seq.logprobs == [-0.5, -1.2, -0.3]
-        assert seq.mask == [False, False, True, True, True]
+        assert seq.segment_info == [(False, 2), (True, 3)]
         assert seq.weight_versions == []
         assert seq.routed_experts is None
+
+    def test_segment_info(self):
+        seq = TrainingSequence(
+            tokens=[1, 2, 3],
+            logprobs=[0.0, -0.1, -0.2],
+            segment_info=[(False, 1), (True, 2)],
+        )
+        assert seq.segment_info == [(False, 1), (True, 2)]
 
     def test_weight_versions(self):
         seq = TrainingSequence(
             tokens=[1, 2],
             logprobs=[0.0, -0.1],
-            mask=[False, True],
+            segment_info=[(False, 1), (True, 1)],
             weight_versions=[(0, "default"), (1, "2")],
         )
         assert seq.weight_versions == [(0, "default"), (1, "2")]
@@ -69,7 +77,7 @@ class TestTrainingSequence:
         seq = TrainingSequence(
             tokens=[1, 2],
             logprobs=[0.0, -0.1],
-            mask=[False, True],
+            segment_info=[(False, 1), (True, 1)],
             routed_experts="AQAAAAIAAAA=",
         )
         assert seq.routed_experts == "AQAAAAIAAAA="
@@ -78,20 +86,20 @@ class TestTrainingSequence:
         seq_a = TrainingSequence(
             tokens=[10, 20, 30],
             logprobs=[-0.1, -0.2],
-            mask=[False, True, True],
+            segment_info=[(False, 1), (True, 2)],
         )
         seq_b = TrainingSequence(
             tokens=[10, 20, 30],
             logprobs=[-0.1, -0.2],
-            mask=[False, True, True],
+            segment_info=[(False, 1), (True, 2)],
         )
         assert seq_a == seq_b
 
     def test_empty_sequence(self):
-        seq = TrainingSequence(tokens=[], logprobs=[], mask=[])
+        seq = TrainingSequence(tokens=[], logprobs=[], segment_info=[])
         assert seq.tokens == []
         assert seq.logprobs == []
-        assert seq.mask == []
+        assert seq.segment_info == []
 
 
 class TestTrainingSequencesResponse:
@@ -101,12 +109,12 @@ class TestTrainingSequencesResponse:
                 TrainingSequence(
                     tokens=[1, 2, 3],
                     logprobs=[-0.5],
-                    mask=[False, False, True],
+                    segment_info=[(False, 2), (True, 1)],
                 ),
                 TrainingSequence(
                     tokens=[4, 5, 6, 7],
                     logprobs=[-0.3, -0.8],
-                    mask=[False, False, True, True],
+                    segment_info=[(False, 2), (True, 2)],
                 ),
             ]
         )

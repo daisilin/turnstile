@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 class TrainingSequence(BaseModel):
     tokens: list[int]
     logprobs: list[float]
-    mask: list[bool]
+    segment_info: list[tuple[bool, int]]
     weight_versions: list[tuple[int, str]] = Field(default_factory=list)
     routed_experts: str | None = None
 

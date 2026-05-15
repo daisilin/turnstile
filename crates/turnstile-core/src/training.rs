@@ -10,12 +10,14 @@ use crate::{AppState, GroupId};
 pub struct TrainingSequence {
     pub tokens: Vec<u32>,
     pub logprobs: Vec<f64>,
-    pub mask: Vec<bool>,
+    pub segment_info: Vec<SegmentInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub weight_versions: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routed_experts: Option<String>,
 }
+
+pub type SegmentInfo = (bool, usize);
 
 #[derive(Serialize)]
 pub struct TrainingSequencesResponse {
@@ -25,6 +27,21 @@ pub struct TrainingSequencesResponse {
 #[cfg(test)]
 pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> TrainingSequence {
     build_training_sequence_with_metadata(segments, None, &[])
+}
+
+pub(crate) fn push_segment_info(segment_info: &mut Vec<SegmentInfo>, is_output: bool, len: usize) {
+    if len == 0 {
+        return;
+    }
+
+    if let Some((last_is_output, last_len)) = segment_info.last_mut()
+        && *last_is_output == is_output
+    {
+        *last_len += len;
+        return;
+    }
+
+    segment_info.push((is_output, len));
 }
 
 fn build_training_sequence_with_metadata(
@@ -41,7 +58,7 @@ fn build_training_sequence_with_metadata(
         .sum();
     let mut tokens = Vec::with_capacity(token_len);
     let mut logprobs = Vec::with_capacity(token_len);
-    let mut mask = Vec::with_capacity(token_len);
+    let mut segment_info = Vec::new();
 
     for segment in segments {
         match segment {
@@ -51,7 +68,7 @@ fn build_training_sequence_with_metadata(
             } => {
                 tokens.extend_from_slice(input_tokens);
                 logprobs.extend(std::iter::repeat_n(0.0, input_tokens.len()));
-                mask.extend(std::iter::repeat_n(false, input_tokens.len()));
+                push_segment_info(&mut segment_info, false, input_tokens.len());
             }
             ConversationSegment::Output {
                 tokens: output_tokens,
@@ -65,7 +82,7 @@ fn build_training_sequence_with_metadata(
                 );
                 tokens.extend_from_slice(output_tokens);
                 logprobs.extend_from_slice(output_logprobs);
-                mask.extend(std::iter::repeat_n(true, output_tokens.len()));
+                push_segment_info(&mut segment_info, true, output_tokens.len());
             }
         }
     }
@@ -73,7 +90,7 @@ fn build_training_sequence_with_metadata(
     TrainingSequence {
         tokens,
         logprobs,
-        mask,
+        segment_info,
         weight_versions: weight_versions.to_vec(),
         routed_experts: routed_expert_ids.map(routed_experts::encode),
     }
@@ -185,12 +202,12 @@ mod tests {
             },
         ]);
         assert_eq!(seq.tokens, vec![1, 2, 3, 4, 5]);
-        assert_eq!(seq.mask, vec![false, false, false, true, true]);
+        assert_eq!(seq.segment_info, vec![(false, 3), (true, 2)]);
         assert_eq!(seq.logprobs, vec![0.0, 0.0, 0.0, -0.4, -0.5]);
     }
 
     #[test]
-    fn input_output_input_output_masks_and_logprobs_align() {
+    fn input_output_input_output_segment_info_and_logprobs_align() {
         let seq = build_training_sequence(&[
             ConversationSegment::Input {
                 messages: CanonicalChatMessages::default(),
@@ -213,14 +230,32 @@ mod tests {
         ]);
 
         assert_eq!(seq.tokens, vec![1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(seq.mask, vec![false, false, true, false, false, true, true]);
+        assert_eq!(
+            seq.segment_info,
+            vec![(false, 2), (true, 1), (false, 2), (true, 2)]
+        );
         assert_eq!(seq.logprobs, vec![0.0, 0.0, -0.3, 0.0, 0.0, -0.6, -0.7]);
-        assert_eq!(seq.tokens.len(), seq.mask.len());
         assert_eq!(seq.tokens.len(), seq.logprobs.len());
+        assert_eq!(
+            seq.tokens.len(),
+            seq.segment_info.iter().map(|(_, len)| *len).sum::<usize>()
+        );
     }
 
     #[test]
-    fn filters_by_group_and_builds_mask() {
+    fn push_segment_info_merges_adjacent_runs() {
+        let mut segment_info = Vec::new();
+        push_segment_info(&mut segment_info, false, 0);
+        push_segment_info(&mut segment_info, false, 2);
+        push_segment_info(&mut segment_info, false, 3);
+        push_segment_info(&mut segment_info, true, 1);
+        push_segment_info(&mut segment_info, true, 2);
+        push_segment_info(&mut segment_info, false, 1);
+        assert_eq!(segment_info, vec![(false, 5), (true, 3), (false, 1)]);
+    }
+
+    #[test]
+    fn filters_by_group_and_builds_segment_info() {
         let mut store = ConversationStore::default();
         store.start_completed_turn(
             "a".into(),
@@ -263,11 +298,11 @@ mod tests {
         assert_eq!(seqs.len(), 2);
 
         assert_eq!(seqs[0].tokens, vec![1, 2, 3]);
-        assert_eq!(seqs[0].mask, vec![false, false, true]);
+        assert_eq!(seqs[0].segment_info, vec![(false, 2), (true, 1)]);
         assert_eq!(seqs[0].logprobs, vec![0.0, 0.0, -0.3]);
 
         assert_eq!(seqs[1].tokens, vec![7, 8]);
-        assert_eq!(seqs[1].mask, vec![false, true]);
+        assert_eq!(seqs[1].segment_info, vec![(false, 1), (true, 1)]);
         assert_eq!(seqs[1].logprobs, vec![0.0, -0.8]);
     }
 
@@ -318,8 +353,8 @@ mod tests {
         assert_eq!(seqs.len(), 1);
         assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(
-            seqs[0].mask,
-            vec![false, false, false, true, true, false, false, true, true]
+            seqs[0].segment_info,
+            vec![(false, 3), (true, 2), (false, 2), (true, 2)]
         );
         assert_eq!(
             seqs[0].logprobs,
@@ -381,8 +416,14 @@ mod tests {
         assert_eq!(seqs.len(), 2);
         assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4]);
         assert_eq!(seqs[1].tokens, vec![1, 2, 3, 5]);
-        assert_eq!(seqs[0].mask, vec![false, true, false, true]);
-        assert_eq!(seqs[1].mask, vec![false, true, false, true]);
+        assert_eq!(
+            seqs[0].segment_info,
+            vec![(false, 1), (true, 1), (false, 1), (true, 1)]
+        );
+        assert_eq!(
+            seqs[1].segment_info,
+            vec![(false, 1), (true, 1), (false, 1), (true, 1)]
+        );
         assert_eq!(seqs[1].logprobs, vec![0.0, -0.2, 0.0, -0.5]);
     }
 
@@ -558,8 +599,8 @@ mod tests {
         // Sequence A: merged from A1 + A2
         assert_eq!(seqs[0].tokens, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(
-            seqs[0].mask,
-            vec![false, false, false, true, true, false, false, true, true]
+            seqs[0].segment_info,
+            vec![(false, 3), (true, 2), (false, 2), (true, 2)]
         );
         assert_eq!(
             seqs[0].logprobs,
@@ -569,8 +610,8 @@ mod tests {
         // Sequence B: merged from B1 + B2
         assert_eq!(seqs[1].tokens, vec![10, 20, 30, 40, 50, 60, 70, 80, 90]);
         assert_eq!(
-            seqs[1].mask,
-            vec![false, false, false, true, true, false, false, true, true]
+            seqs[1].segment_info,
+            vec![(false, 3), (true, 2), (false, 2), (true, 2)]
         );
         assert_eq!(
             seqs[1].logprobs,

@@ -14,8 +14,8 @@ class TrainingSequence:
         ...
 
     @property
-    def mask(self) -> list[bool]:
-        """Per-token mask: True for model-generated (trainable) tokens, False for input."""
+    def segment_info(self) -> list[tuple[bool, int]]:
+        """Run-length encoded token segments as ``(is_output, length)`` pairs."""
         ...
 
     @property

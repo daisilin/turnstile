@@ -174,9 +174,17 @@ async fn start_cancellable_sglang_backend(
         axum::http::StatusCode::OK
     }
 
+    async fn models() -> axum::Json<serde_json::Value> {
+        axum::Json(serde_json::json!({
+            "object": "list",
+            "data": [{"id": "test-model", "max_model_len": 32768}]
+        }))
+    }
+
     let app = axum::Router::new()
         .route("/generate", axum::routing::post(generate))
         .route("/abort_request", axum::routing::post(abort_request))
+        .route("/v1/models", axum::routing::get(models))
         .with_state(backend);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

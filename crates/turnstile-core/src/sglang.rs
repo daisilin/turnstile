@@ -1,5 +1,16 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Deserialize)]
+pub struct ModelsResponse {
+    pub data: Vec<ModelInfo>,
+}
+
+#[derive(Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub max_model_len: u32,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

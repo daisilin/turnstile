@@ -11,14 +11,18 @@ pub struct GroupMetadata {
 }
 
 impl GroupMetadata {
-    pub fn new(max_trajectory_tokens: Option<u32>) -> Result<Self, AppError> {
+    pub fn new(max_trajectory_tokens: Option<u32>, max_model_len: u32) -> Result<Self, AppError> {
         if max_trajectory_tokens == Some(0) {
             return Err(AppError::BadRequest(
                 "max_trajectory_tokens must be greater than 0".to_string(),
             ));
         }
+        let effective = match max_trajectory_tokens {
+            None => max_model_len,
+            Some(n) => n.min(max_model_len),
+        };
         Ok(Self {
-            max_trajectory_tokens,
+            max_trajectory_tokens: Some(effective),
         })
     }
 }
@@ -63,7 +67,7 @@ pub(crate) async fn create_group(
     State(state): State<AppState>,
     Json(req): Json<CreateGroupRequest>,
 ) -> Result<Json<CreateGroupResponse>, AppError> {
-    let metadata = GroupMetadata::new(req.max_trajectory_tokens)?;
+    let metadata = GroupMetadata::new(req.max_trajectory_tokens, state.max_model_len)?;
     let group_id = state
         .groups
         .lock()
@@ -83,7 +87,7 @@ mod tests {
     #[test]
     fn created_groups_are_uuid_strings() {
         let mut store = GroupStore::default();
-        let id = store.create(GroupMetadata::new(Some(128)).unwrap());
+        let id = store.create(GroupMetadata::new(Some(128), u32::MAX).unwrap());
 
         uuid::Uuid::parse_str(&id).expect("created group id should be a uuid");
         assert!(store.contains(&id));
@@ -96,11 +100,31 @@ mod tests {
     }
 
     #[test]
-    fn nullable_metadata_means_unlimited() {
+    fn none_defaults_to_max_model_len() {
         assert_eq!(
-            GroupMetadata::new(None).unwrap(),
+            GroupMetadata::new(None, 4096).unwrap(),
             GroupMetadata {
-                max_trajectory_tokens: None
+                max_trajectory_tokens: Some(4096)
+            }
+        );
+    }
+
+    #[test]
+    fn clamps_to_max_model_len() {
+        assert_eq!(
+            GroupMetadata::new(Some(8192), 4096).unwrap(),
+            GroupMetadata {
+                max_trajectory_tokens: Some(4096)
+            }
+        );
+    }
+
+    #[test]
+    fn within_max_model_len_is_preserved() {
+        assert_eq!(
+            GroupMetadata::new(Some(2048), 4096).unwrap(),
+            GroupMetadata {
+                max_trajectory_tokens: Some(2048)
             }
         );
     }
@@ -108,7 +132,7 @@ mod tests {
     #[test]
     fn rejects_zero_max_trajectory_tokens() {
         assert!(matches!(
-            GroupMetadata::new(Some(0)),
+            GroupMetadata::new(Some(0), 4096),
             Err(AppError::BadRequest(_))
         ));
     }

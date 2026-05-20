@@ -95,6 +95,7 @@ pub(crate) struct AppState {
     pub(crate) return_routed_experts: bool,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
     pub(crate) response_metadata: Option<Arc<Mutex<VecDeque<ResponseMetadata>>>>,
+    pub(crate) max_model_len: u32,
 }
 
 fn is_local_path(model: &str) -> bool {
@@ -175,6 +176,7 @@ fn load_model_with_options(
         return_routed_experts,
         request_log_path: req_log_path,
         response_metadata: None,
+        max_model_len: u32::MAX,
     }
 }
 

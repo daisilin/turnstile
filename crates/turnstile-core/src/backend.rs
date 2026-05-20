@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::error::AppError;
-use crate::sglang::{GenerateRequest, GenerateResponse};
+use crate::sglang::{GenerateRequest, GenerateResponse, ModelsResponse};
 
 tokio::task_local! {
     static BACKEND_REQUEST_RID: String;
@@ -15,11 +15,45 @@ pub trait Backend: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>>;
 
     fn abort_request<'a>(&'a self, rid: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+    fn max_model_len<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, AppError>> + Send + 'a>> {
+        Box::pin(async { Ok(u32::MAX) })
+    }
 }
 
 pub struct SglangBackend {
     pub(crate) client: reqwest::Client,
     pub(crate) url: String,
+}
+
+pub async fn query_max_model_len(
+    client: &reqwest::Client,
+    backend_url: &str,
+) -> Result<u32, AppError> {
+    let url = format!("{backend_url}/v1/models");
+    let resp =
+        client.get(&url).send().await.map_err(|e| {
+            AppError::BackendUnavailable(format!("failed to query /v1/models: {e}"))
+        })?;
+
+    if !resp.status().is_success() {
+        return Err(AppError::BackendUnavailable(format!(
+            "/v1/models returned {}",
+            resp.status()
+        )));
+    }
+
+    let models: ModelsResponse = resp.json().await.map_err(|e| {
+        AppError::BackendUnavailable(format!("failed to parse /v1/models response: {e}"))
+    })?;
+
+    models
+        .data
+        .first()
+        .map(|m| m.max_model_len)
+        .ok_or_else(|| AppError::BackendUnavailable("/v1/models returned empty data".into()))
 }
 
 pub(crate) async fn with_request_rid<T>(rid: String, future: impl Future<Output = T>) -> T {
@@ -117,6 +151,12 @@ impl Backend for SglangBackend {
             }
         })
     }
+
+    fn max_model_len<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, AppError>> + Send + 'a>> {
+        Box::pin(async move { query_max_model_len(&self.client, &self.url).await })
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +170,61 @@ mod tests {
             backend_error_body("plain text error"),
             serde_json::Value::String("plain text error".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn query_max_model_len_parses_response() {
+        let app = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "object": "list",
+                    "data": [{
+                        "id": "Qwen/Qwen2.5-7B-Instruct",
+                        "object": "model",
+                        "created": 1234567890,
+                        "owned_by": "sglang",
+                        "root": "Qwen/Qwen2.5-7B-Instruct",
+                        "max_model_len": 32768
+                    }]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let result = query_max_model_len(&client, &format!("http://{addr}")).await;
+        server.abort();
+
+        assert_eq!(result.unwrap(), 32768);
+    }
+
+    #[tokio::test]
+    async fn query_max_model_len_errors_on_empty_data() {
+        let app = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "object": "list",
+                    "data": []
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let result = query_max_model_len(&client, &format!("http://{addr}")).await;
+        server.abort();
+
+        assert!(matches!(result, Err(AppError::BackendUnavailable(_))));
     }
 
     #[tokio::test]

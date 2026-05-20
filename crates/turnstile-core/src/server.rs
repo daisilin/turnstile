@@ -41,6 +41,15 @@ impl ServerHandle {
     }
 
     pub async fn start(&mut self) -> SocketAddr {
+        let max_model_len = self
+            .state
+            .backend
+            .max_model_len()
+            .await
+            .unwrap_or_else(|e| panic!("failed to query max_model_len from backend: {e}"));
+        self.state.max_model_len = max_model_len;
+        tracing::info!(max_model_len, "queried model context length from backend");
+
         let listener = tokio::net::TcpListener::bind(&self.listen_addr)
             .await
             .unwrap();
@@ -89,7 +98,7 @@ impl ServerHandle {
     }
 
     pub fn create_group(&self, max_trajectory_tokens: Option<u32>) -> Result<String, AppError> {
-        let metadata = groups::GroupMetadata::new(max_trajectory_tokens)?;
+        let metadata = groups::GroupMetadata::new(max_trajectory_tokens, self.state.max_model_len)?;
         Ok(self
             .state
             .groups

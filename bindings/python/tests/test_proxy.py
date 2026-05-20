@@ -8,9 +8,9 @@ MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 
 
 @pytest.fixture()
-def proxy():
+def proxy(mock_backend_url):
     p = turnstile.Proxy(
-        backend_url="http://localhost:99999",
+        backend_url=mock_backend_url,
         model=MODEL,
     )
     p.start()
@@ -23,9 +23,9 @@ def test_health(proxy):
     assert resp.status_code == 200
 
 
-def test_context_manager():
+def test_context_manager(mock_backend_url):
     with turnstile.Proxy(
-        backend_url="http://localhost:99999",
+        backend_url=mock_backend_url,
         model=MODEL,
     ) as p:
         assert p.addr is not None
@@ -54,9 +54,9 @@ def test_clear_group_on_empty(proxy):
     proxy.clear_group("nonexistent")
 
 
-def test_addr_before_start():
+def test_addr_before_start(mock_backend_url):
     p = turnstile.Proxy(
-        backend_url="http://localhost:99999",
+        backend_url=mock_backend_url,
         model=MODEL,
     )
     assert p.addr is None
@@ -65,9 +65,9 @@ def test_addr_before_start():
     p.stop()
 
 
-def test_random_port():
+def test_random_port(mock_backend_url):
     p = turnstile.Proxy(
-        backend_url="http://localhost:99999",
+        backend_url=mock_backend_url,
         model=MODEL,
         listen_addr="127.0.0.1:0",
     )
@@ -78,9 +78,9 @@ def test_random_port():
     p.stop()
 
 
-def test_return_routed_experts_constructor_arg():
+def test_return_routed_experts_constructor_arg(mock_backend_url):
     p = turnstile.Proxy(
-        backend_url="http://localhost:99999",
+        backend_url=mock_backend_url,
         model=MODEL,
         return_routed_experts=True,
     )

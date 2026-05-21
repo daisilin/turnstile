@@ -675,7 +675,7 @@ async fn invalid_group_id_returns_structured_error() {
 }
 
 #[tokio::test]
-async fn backend_context_length_error_returns_bad_request_with_message() {
+async fn max_tokens_exceeding_model_len_is_capped_and_succeeds() {
     let base = turnstile_url();
     let group = create_group(&base).await;
     let url = format!("{base}/group/{group}/v1/chat/completions");
@@ -691,21 +691,7 @@ async fn backend_context_length_error_returns_bad_request_with_message() {
         .await
         .expect("turnstile not reachable");
 
-    assert_eq!(resp.status(), 400);
-    let data: serde_json::Value = resp.json().await.expect("response should be json");
-    assert_eq!(data["error"]["type"], "bad_request");
-    assert_eq!(data["error"]["message"], "backend returned 400 Bad Request");
-    let message = data["error"]["backend_error"]["error"]["message"]
-        .as_str()
-        .expect("backend error message should be a string");
-    assert!(
-        message.contains("Requested token count exceeds"),
-        "should preserve sglang context error message, got: {message}"
-    );
-    assert!(
-        message.contains("32768 tokens"),
-        "should preserve sglang token limit details, got: {message}"
-    );
+    assert_eq!(resp.status(), 200);
 }
 
 #[tokio::test]

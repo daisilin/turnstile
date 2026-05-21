@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AppError, AppState};
 
+// sGLang (pre sgl-project/sglang#22546) rejects requests where
+// input_tokens + max_new_tokens >= max_model_len.
+const BACKEND_TOKEN_BUFFER: u32 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct GroupMetadata {
     pub max_trajectory_tokens: Option<u32>,
@@ -17,9 +21,10 @@ impl GroupMetadata {
                 "max_trajectory_tokens must be greater than 0".to_string(),
             ));
         }
+        let cap = max_model_len.saturating_sub(BACKEND_TOKEN_BUFFER);
         let effective = match max_trajectory_tokens {
-            None => max_model_len,
-            Some(n) => n.min(max_model_len),
+            None => cap,
+            Some(n) => n.min(cap),
         };
         Ok(Self {
             max_trajectory_tokens: Some(effective),
@@ -100,21 +105,31 @@ mod tests {
     }
 
     #[test]
-    fn none_defaults_to_max_model_len() {
+    fn none_defaults_to_max_model_len_minus_one() {
         assert_eq!(
             GroupMetadata::new(None, 4096).unwrap(),
             GroupMetadata {
-                max_trajectory_tokens: Some(4096)
+                max_trajectory_tokens: Some(4095)
             }
         );
     }
 
     #[test]
-    fn clamps_to_max_model_len() {
+    fn clamps_to_max_model_len_minus_one() {
         assert_eq!(
             GroupMetadata::new(Some(8192), 4096).unwrap(),
             GroupMetadata {
-                max_trajectory_tokens: Some(4096)
+                max_trajectory_tokens: Some(4095)
+            }
+        );
+    }
+
+    #[test]
+    fn at_max_model_len_is_clamped() {
+        assert_eq!(
+            GroupMetadata::new(Some(4096), 4096).unwrap(),
+            GroupMetadata {
+                max_trajectory_tokens: Some(4095)
             }
         );
     }

@@ -8,7 +8,17 @@ pub struct ModelsResponse {
 #[derive(Deserialize)]
 pub struct ModelInfo {
     pub id: String,
-    pub max_model_len: u32,
+    pub max_model_len: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct WorkersResponse {
+    pub workers: Vec<WorkerInfo>,
+}
+
+#[derive(Deserialize)]
+pub struct WorkerInfo {
+    pub url: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {

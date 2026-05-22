@@ -1,0 +1,23 @@
+<|im_start|>system
+You are Qwen, created by Alibaba Cloud. You are a helpful assistant.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Run a bash command", "name": "bash", "parameters": {"type": "object", "properties": {"command": {"type": "string", "description": "The command to run"}}, "required": ["command"]}, "strict": false}}
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call><|im_end|>
+<|im_start|>user
+Run a command to list the files.<|im_end|>
+<|im_start|>assistant
+<tool_call>
+{"name": "bash", "arguments": {"command": "sed -i '/class Plane/ a\\
+    def find_all(self):' utils.py"}}
+</tool_call>

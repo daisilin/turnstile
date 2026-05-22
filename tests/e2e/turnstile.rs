@@ -705,7 +705,7 @@ async fn streaming_chat_completion() {
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Say hello."}
         ],
-        "max_tokens": 32,
+        "max_tokens": 128,
         "stream": true
     });
 

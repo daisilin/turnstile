@@ -78,7 +78,7 @@ jobs:
           path: ~/.cargo/bin
           key: ${{ runner.os }}-cargo-deny-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-deny-
-      - run: cargo install cargo-deny --locked
+      - run: which cargo-deny || cargo install cargo-deny --locked
       - run: cargo deny check licenses
 
   mypy:

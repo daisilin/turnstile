@@ -14,7 +14,22 @@ from conftest import FIXTURES_DIR, MODEL_CONFIGS, alias_for_model, get_processor
 from transforms import normalize_tools_for_template, prepare_messages_for_template
 
 
+PROMPT_TEXT_BLACKLIST: dict[tuple[str, str], str] = {
+    # Stateful replay: this follow-up intentionally preserves the assistant
+    # response with both raw malformed content and structured parse_failure
+    # tool_calls. HF's stateless template re-renders the structured tool call,
+    # while Turnstile resumes from the original output tokens.
+    (
+        "malformed_tool_call_invalid_escape_followup",
+        "request_2",
+    ): "stateful parse_failure replay renders differently in HF",
+}
+
+
 def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) -> None:
+    if reason := PROMPT_TEXT_BLACKLIST.get((case_name, request_name)):
+        pytest.skip(reason)
+
     case_dir = FIXTURES_DIR / case_name
     fixture = json.loads((case_dir / f"{request_name}.json").read_text())
     request = fixture["request"]

@@ -36,9 +36,19 @@
         "index": 0,
         "message": {
           "content": "<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"sed -i '/class Plane/ a\\\\\n    def find_all(self):' utils.py\"}}\n</tool_call>",
-          "role": "assistant"
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "type": "function",
+              "id": "call_00000000000000000000000000000000",
+              "function": {
+                "name": "parse_failure",
+                "arguments": "{\"name\": \"bash\", \"arguments\": {\"command\": \"sed -i '/class Plane/ a\\\\\n    def find_all(self):' utils.py\"}}"
+              }
+            }
+          ]
         },
-        "finish_reason": "stop"
+        "finish_reason": "tool_calls"
       }
     ],
     "created": 1700000000,

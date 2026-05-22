@@ -38,7 +38,8 @@
       {
         "index": 0,
         "message": {
-          "content": "<think>\nOkay, the user wants to add 1 and 2. Let me check the available tools. There's a function called add that takes two numbers, a and b. The parameters are required, so I need to make sure to include both. The numbers are 1 and 2, so I'll call the add function with those values. No other functions are needed here. Just a simple addition.\n</think>",
+          "content": "<think>\nOkay, the user wants to add 1 and 2. Let me check the available tools. There's a function called add that takes two numbers, a and b. The parameters are required, so I need to make sure to include both. The numbers are 1 and 2, so I'll call the add function with those values. No other functions are needed here. Just a simple addition.\n</think>\n\n<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>",
+          "role": "assistant",
           "tool_calls": [
             {
               "type": "function",
@@ -48,8 +49,7 @@
                 "arguments": "{\"a\":1,\"b\":2}"
               }
             }
-          ],
-          "role": "assistant"
+          ]
         },
         "finish_reason": "tool_calls"
       }

@@ -37,17 +37,15 @@ pub(crate) fn parse_tool_calls(text: &str, format: ToolCallFormat, seeded: bool)
 fn parse_qwen_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
     let mut counter = if seeded { Some(0u32) } else { None };
     let mut tool_calls: Vec<ChatCompletionMessageToolCalls> = Vec::new();
-    let mut remaining = String::new();
     let mut search_from = 0;
 
     while let Some(start) = text[search_from..].find("<tool_call>") {
         let abs_start = search_from + start;
-        remaining.push_str(&text[search_from..abs_start]);
-
         let after_tag = abs_start + "<tool_call>".len();
         if let Some(end) = text[after_tag..].find("</tool_call>") {
             let abs_end = after_tag + end;
             let body = text[after_tag..abs_end].trim();
+            let id = tool_call_id(&mut counter);
 
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) {
                 let name = parsed
@@ -59,7 +57,6 @@ fn parse_qwen_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
                     .get("arguments")
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "{}".to_string());
-                let id = tool_call_id(&mut counter);
                 tool_calls.push(ChatCompletionMessageToolCalls::Function(
                     ChatCompletionMessageToolCall {
                         id,
@@ -67,26 +64,27 @@ fn parse_qwen_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
                     },
                 ));
             } else {
-                remaining.push_str(&text[abs_start..abs_end + "</tool_call>".len()]);
+                tool_calls.push(ChatCompletionMessageToolCalls::Function(
+                    ChatCompletionMessageToolCall {
+                        id,
+                        function: FunctionCall {
+                            name: "parse_failure".to_string(),
+                            arguments: body.to_string(),
+                        },
+                    },
+                ));
             }
             search_from = abs_end + "</tool_call>".len();
         } else {
-            remaining.push_str(&text[abs_start..]);
             search_from = text.len();
         }
     }
-    remaining.push_str(&text[search_from..]);
 
-    let content_trimmed = remaining.trim().to_string();
-    let content = if content_trimmed.is_empty() {
-        None
-    } else {
-        Some(content_trimmed)
-    };
+    let content = Some(text.to_string());
 
     if tool_calls.is_empty() {
         ParsedOutput {
-            content: Some(text.to_string()),
+            content,
             tool_calls: None,
             finish_reason: FinishReason::Stop,
         }
@@ -108,7 +106,7 @@ mod tests {
         let text =
             "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>";
         let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
-        assert_eq!(parsed.content, None);
+        assert_eq!(parsed.content, Some(text.to_string()));
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();
         assert_eq!(tool_calls.len(), 1);
@@ -126,7 +124,7 @@ mod tests {
     fn multiple_tool_calls() {
         let text = "<tool_call>\n{\"name\": \"foo\", \"arguments\": {}}\n</tool_call>\n<tool_call>\n{\"name\": \"bar\", \"arguments\": {\"x\": 1}}\n</tool_call>";
         let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
-        assert_eq!(parsed.content, None);
+        assert_eq!(parsed.content, Some(text.to_string()));
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();
         assert_eq!(tool_calls.len(), 2);
@@ -159,16 +157,57 @@ mod tests {
     fn tool_call_with_surrounding_text() {
         let text = "Let me call a tool.\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"q\": \"test\"}}\n</tool_call>\nDone.";
         let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, false);
-        assert_eq!(
-            parsed.content,
-            Some("Let me call a tool.\n\nDone.".to_string())
-        );
+        assert_eq!(parsed.content, Some(text.to_string()));
         assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
         let tool_calls = parsed.tool_calls.unwrap();
         assert_eq!(tool_calls.len(), 1);
         match &tool_calls[0] {
             ChatCompletionMessageToolCalls::Function(tc) => {
                 assert_eq!(tc.function.name, "search");
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+
+    #[test]
+    fn malformed_json_returns_parse_failure() {
+        let text = "<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"sed -i 's/foo/c\\        bar' file.py\"}}\n</tool_call>";
+        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
+        assert_eq!(parsed.content, Some(text.to_string()));
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.tool_calls.unwrap();
+        assert_eq!(tool_calls.len(), 1);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.function.name, "parse_failure");
+                assert_eq!(
+                    tc.function.arguments,
+                    "{\"name\": \"bash\", \"arguments\": {\"command\": \"sed -i 's/foo/c\\        bar' file.py\"}}"
+                );
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+
+    #[test]
+    fn mixed_valid_and_malformed_tool_calls() {
+        let text = "<tool_call>\n{\"name\": \"foo\", \"arguments\": {}}\n</tool_call>\n<tool_call>\n{bad json}\n</tool_call>";
+        let parsed = parse_tool_calls(text, ToolCallFormat::QwenToolCall, true);
+        assert_eq!(parsed.content, Some(text.to_string()));
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.tool_calls.unwrap();
+        assert_eq!(tool_calls.len(), 2);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.function.name, "foo");
+                assert_eq!(tc.function.arguments, "{}");
+            }
+            _ => panic!("expected Function variant"),
+        }
+        match &tool_calls[1] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.function.name, "parse_failure");
+                assert_eq!(tc.function.arguments, "{bad json}");
             }
             _ => panic!("expected Function variant"),
         }

@@ -37,7 +37,10 @@ pub(crate) fn parse_tool_calls(text: &str, format: ToolCallFormat, seeded: bool)
 fn parse_qwen_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
     let mut counter = if seeded { Some(0u32) } else { None };
     let mut tool_calls: Vec<ChatCompletionMessageToolCalls> = Vec::new();
-    let mut search_from = 0;
+    let mut search_from = text
+        .rfind("</think>")
+        .map(|i| i + "</think>".len())
+        .unwrap_or(0);
 
     while let Some(start) = text[search_from..].find("<tool_call>") {
         let abs_start = search_from + start;

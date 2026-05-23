@@ -26,10 +26,11 @@ PROMPT_TEXT_BLACKLIST: dict[tuple[str, str], str] = {
 }
 
 
-def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) -> None:
-    if reason := PROMPT_TEXT_BLACKLIST.get((case_name, request_name)):
-        pytest.skip(reason)
+def _render_and_compare(case_name: str, request_name: str) -> str | None:
+    """Render fixture via HF and compare to decoded input_tokens.
 
+    Returns None if they match, or an error message describing the mismatch.
+    """
     case_dir = FIXTURES_DIR / case_name
     fixture = json.loads((case_dir / f"{request_name}.json").read_text())
     request = fixture["request"]
@@ -63,7 +64,7 @@ def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) ->
             (i for i, (a, b) in enumerate(zip(expected, rendered)) if a != b),
             min(len(expected), len(rendered)),
         )
-        pytest.fail(
+        return (
             f"Prompt text mismatch for {case_name}/{alias}:\n"
             f"  Expected {len(expected)} chars, got {len(rendered)}\n"
             f"  First divergence at char {first_diff}\n"
@@ -71,4 +72,27 @@ def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) ->
             f"{expected[first_diff:first_diff+40]!r}\n"
             f"  Actual  [{first_diff}:{first_diff+40}]: "
             f"{rendered[first_diff:first_diff+40]!r}"
+        )
+    return None
+
+
+def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) -> None:
+    if reason := PROMPT_TEXT_BLACKLIST.get((case_name, request_name)):
+        pytest.skip(reason)
+
+    if error := _render_and_compare(case_name, request_name):
+        pytest.fail(error)
+
+
+def test_blacklisted_fixtures_actually_fail() -> None:
+    """Ensure every blacklisted fixture genuinely mismatches HF rendering.
+
+    If a blacklisted case starts passing, the blacklist entry is stale and
+    should be removed.
+    """
+    for (case_name, request_name), reason in PROMPT_TEXT_BLACKLIST.items():
+        error = _render_and_compare(case_name, request_name)
+        assert error is not None, (
+            f"Blacklisted fixture {case_name}/{request_name} now passes "
+            f"(reason: {reason!r}). Remove it from PROMPT_TEXT_BLACKLIST."
         )

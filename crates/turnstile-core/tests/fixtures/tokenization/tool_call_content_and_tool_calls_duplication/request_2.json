@@ -1,0 +1,685 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant that can run shell commands."
+      },
+      {
+        "role": "user",
+        "content": "List all Python test files in the project."
+      },
+      {
+        "role": "assistant",
+        "content": "<think>\nI need to find all Python test files in the project directory.\n</think>\n\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"find /workspace -name test_*.py -type f\"}}\n</tool_call>",
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "call_00000000000000000000000000000001",
+            "function": {
+              "name": "bash",
+              "arguments": "{\"command\": \"find /workspace -name test_*.py -type f\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_00000000000000000000000000000001",
+        "content": "/workspace/tests/test_parser.py\n/workspace/tests/test_utils.py"
+      },
+      {
+        "role": "user",
+        "content": "Run the parser tests."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "bash",
+          "description": "Execute a bash command in the container.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "The bash command to execute"
+              }
+            },
+            "required": [
+              "command"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "response": {
+    "id": "turnstile-fixture-tool_call_content_and_tool_calls_duplication-2",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "<think>\nI will run the parser test file.\n</think>\n\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"cd /workspace && python -m pytest tests/test_parser.py -v\"}}\n</tool_call>",
+          "tool_calls": [
+            {
+              "type": "function",
+              "id": "call_00000000000000000000000000000000",
+              "function": {
+                "name": "bash",
+                "arguments": "{\"command\":\"cd /workspace && python -m pytest tests/test_parser.py -v\"}"
+              }
+            }
+          ],
+          "role": "assistant"
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 299,
+      "completion_tokens": 46,
+      "total_tokens": 345
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    264,
+    10950,
+    17847,
+    429,
+    646,
+    1598,
+    12528,
+    11293,
+    382,
+    2,
+    13852,
+    271,
+    2610,
+    1231,
+    1618,
+    825,
+    476,
+    803,
+    5746,
+    311,
+    7789,
+    448,
+    279,
+    1196,
+    3239,
+    382,
+    2610,
+    525,
+    3897,
+    448,
+    729,
+    32628,
+    2878,
+    366,
+    15918,
+    1472,
+    15918,
+    29,
+    11874,
+    9492,
+    510,
+    27,
+    15918,
+    397,
+    4913,
+    1313,
+    788,
+    330,
+    1688,
+    497,
+    330,
+    1688,
+    788,
+    5212,
+    4684,
+    788,
+    330,
+    17174,
+    264,
+    27023,
+    3210,
+    304,
+    279,
+    5476,
+    10465,
+    330,
+    606,
+    788,
+    330,
+    46216,
+    497,
+    330,
+    13786,
+    788,
+    5212,
+    1313,
+    788,
+    330,
+    1700,
+    497,
+    330,
+    13193,
+    788,
+    5212,
+    5631,
+    788,
+    5212,
+    1313,
+    788,
+    330,
+    917,
+    497,
+    330,
+    4684,
+    788,
+    330,
+    785,
+    27023,
+    3210,
+    311,
+    9026,
+    9207,
+    2137,
+    330,
+    6279,
+    788,
+    4383,
+    5631,
+    1341,
+    2137,
+    330,
+    6627,
+    788,
+    895,
+    11248,
+    522,
+    15918,
+    1339,
+    2461,
+    1817,
+    729,
+    1618,
+    11,
+    470,
+    264,
+    2951,
+    1633,
+    448,
+    729,
+    829,
+    323,
+    5977,
+    2878,
+    220,
+    151657,
+    151658,
+    11874,
+    9492,
+    510,
+    151657,
+    198,
+    4913,
+    606,
+    788,
+    366,
+    1688,
+    11494,
+    8066,
+    330,
+    16370,
+    788,
+    366,
+    2116,
+    56080,
+    40432,
+    31296,
+    151658,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    852,
+    678,
+    13027,
+    1273,
+    3542,
+    304,
+    279,
+    2390,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    13708,
+    766,
+    397,
+    40,
+    1184,
+    311,
+    1477,
+    678,
+    13027,
+    1273,
+    3542,
+    304,
+    279,
+    2390,
+    6220,
+    624,
+    522,
+    26865,
+    1339,
+    151657,
+    198,
+    4913,
+    606,
+    788,
+    330,
+    46216,
+    497,
+    330,
+    16370,
+    788,
+    5212,
+    5631,
+    788,
+    330,
+    3903,
+    608,
+    42909,
+    481,
+    606,
+    1273,
+    62,
+    19922,
+    3288,
+    481,
+    1313,
+    282,
+    95642,
+    151658,
+    198,
+    151657,
+    198,
+    4913,
+    606,
+    788,
+    330,
+    46216,
+    497,
+    330,
+    16370,
+    788,
+    5212,
+    5631,
+    788,
+    330,
+    3903,
+    608,
+    42909,
+    481,
+    606,
+    1273,
+    62,
+    19922,
+    3288,
+    481,
+    1313,
+    282,
+    95642,
+    151658,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    27,
+    14172,
+    9655,
+    397,
+    93381,
+    62468,
+    12697,
+    18517,
+    7197,
+    198,
+    93381,
+    62468,
+    12697,
+    17309,
+    7197,
+    198,
+    522,
+    14172,
+    9655,
+    29,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    6727,
+    279,
+    6729,
+    7032,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "<think>\nI will run the parser test file.\n</think>\n\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"cd /workspace && python -m pytest tests/test_parser.py -v\"}}\n</tool_call>",
+    "output_ids": [
+      13708,
+      766,
+      397,
+      40,
+      686,
+      1598,
+      279,
+      6729,
+      1273,
+      1034,
+      624,
+      522,
+      26865,
+      1339,
+      151657,
+      198,
+      4913,
+      606,
+      788,
+      330,
+      46216,
+      497,
+      330,
+      16370,
+      788,
+      5212,
+      5631,
+      788,
+      330,
+      4385,
+      608,
+      42909,
+      1009,
+      10135,
+      481,
+      76,
+      27764,
+      7032,
+      12697,
+      18517,
+      7197,
+      481,
+      85,
+      95642,
+      151658,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-tool_call_content_and_tool_calls_duplication-2",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 299,
+      "completion_tokens": 46,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          13708,
+          null
+        ],
+        [
+          -0.1,
+          766,
+          null
+        ],
+        [
+          -0.1,
+          397,
+          null
+        ],
+        [
+          -0.1,
+          40,
+          null
+        ],
+        [
+          -0.1,
+          686,
+          null
+        ],
+        [
+          -0.1,
+          1598,
+          null
+        ],
+        [
+          -0.1,
+          279,
+          null
+        ],
+        [
+          -0.1,
+          6729,
+          null
+        ],
+        [
+          -0.1,
+          1273,
+          null
+        ],
+        [
+          -0.1,
+          1034,
+          null
+        ],
+        [
+          -0.1,
+          624,
+          null
+        ],
+        [
+          -0.1,
+          522,
+          null
+        ],
+        [
+          -0.1,
+          26865,
+          null
+        ],
+        [
+          -0.1,
+          1339,
+          null
+        ],
+        [
+          -0.1,
+          151657,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          4913,
+          null
+        ],
+        [
+          -0.1,
+          606,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          330,
+          null
+        ],
+        [
+          -0.1,
+          46216,
+          null
+        ],
+        [
+          -0.1,
+          497,
+          null
+        ],
+        [
+          -0.1,
+          330,
+          null
+        ],
+        [
+          -0.1,
+          16370,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          5212,
+          null
+        ],
+        [
+          -0.1,
+          5631,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          330,
+          null
+        ],
+        [
+          -0.1,
+          4385,
+          null
+        ],
+        [
+          -0.1,
+          608,
+          null
+        ],
+        [
+          -0.1,
+          42909,
+          null
+        ],
+        [
+          -0.1,
+          1009,
+          null
+        ],
+        [
+          -0.1,
+          10135,
+          null
+        ],
+        [
+          -0.1,
+          481,
+          null
+        ],
+        [
+          -0.1,
+          76,
+          null
+        ],
+        [
+          -0.1,
+          27764,
+          null
+        ],
+        [
+          -0.1,
+          7032,
+          null
+        ],
+        [
+          -0.1,
+          12697,
+          null
+        ],
+        [
+          -0.1,
+          18517,
+          null
+        ],
+        [
+          -0.1,
+          7197,
+          null
+        ],
+        [
+          -0.1,
+          481,
+          null
+        ],
+        [
+          -0.1,
+          85,
+          null
+        ],
+        [
+          -0.1,
+          95642,
+          null
+        ],
+        [
+          -0.1,
+          151658,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

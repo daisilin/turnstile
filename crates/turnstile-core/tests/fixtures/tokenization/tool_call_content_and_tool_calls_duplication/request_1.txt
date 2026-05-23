@@ -1,0 +1,26 @@
+<|im_start|>system
+You are a helpful assistant that can run shell commands.
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Execute a bash command in the container.", "name": "bash", "parameters": {"type": "object", "properties": {"command": {"type": "string", "description": "The bash command to execute"}}, "required": ["command"]}, "strict": false}}
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call><|im_end|>
+<|im_start|>user
+List all Python test files in the project.<|im_end|>
+<|im_start|>assistant
+<think>
+I need to find all Python test files in the project directory.
+</think>
+
+<tool_call>
+{"name": "bash", "arguments": {"command": "find /workspace -name test_*.py -type f"}}
+</tool_call><|im_end|>

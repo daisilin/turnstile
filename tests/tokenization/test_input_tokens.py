@@ -23,6 +23,14 @@ PROMPT_TEXT_BLACKLIST: dict[tuple[str, str], str] = {
         "malformed_tool_call_invalid_escape_followup",
         "request_2",
     ): "stateful parse_failure replay renders differently in HF",
+    # Stateful replay: the client echoes assistant content that already contains
+    # the generated <tool_call> XML plus structured tool_calls for the same call.
+    # HF's stateless template renders both representations, while Turnstile
+    # replays the original assistant output tokens and appends only the suffix.
+    (
+        "tool_call_content_and_tool_calls_duplication",
+        "request_2",
+    ): "stateful assistant replay avoids duplicate structured tool_call rendering",
 }
 
 

@@ -1,65 +1,24 @@
-use async_openai::types::chat::ChatCompletionRequestMessage;
 use serde_json::Value;
 
+use crate::normalized::NormalizedChatMessages;
 use crate::output::ToolCallFormat;
 use crate::routed_experts::{self, RoutedExperts};
-
-/// OpenAI chat messages after local canonicalization for prefix matching.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct CanonicalChatMessages(Vec<ChatCompletionRequestMessage>);
-
-impl CanonicalChatMessages {
-    pub(crate) fn as_slice(&self) -> &[ChatCompletionRequestMessage] {
-        &self.0
-    }
-
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    fn starts_with(&self, prefix: &Self) -> bool {
-        self.0.starts_with(prefix.as_slice())
-    }
-
-    pub(crate) fn suffix_from(&self, prefix_len: usize) -> Self {
-        Self(self.0[prefix_len..].to_vec())
-    }
-}
-
-impl From<Vec<ChatCompletionRequestMessage>> for CanonicalChatMessages {
-    fn from(messages: Vec<ChatCompletionRequestMessage>) -> Self {
-        Self(messages)
-    }
-}
-
-#[cfg(test)]
-impl From<Vec<Value>> for CanonicalChatMessages {
-    fn from(messages: Vec<Value>) -> Self {
-        serde_json::from_value::<Vec<ChatCompletionRequestMessage>>(Value::Array(messages))
-            .expect("canonical message test fixture should use OpenAI chat message shape")
-            .into()
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ConversationSegment {
     Input {
-        messages: CanonicalChatMessages,
+        messages: NormalizedChatMessages,
         tokens: Vec<u32>,
     },
     Output {
-        messages: CanonicalChatMessages,
+        messages: NormalizedChatMessages,
         tokens: Vec<u32>,
         logprobs: Vec<f64>,
     },
 }
 
 impl ConversationSegment {
-    pub(crate) fn messages(&self) -> &CanonicalChatMessages {
+    pub(crate) fn messages(&self) -> &NormalizedChatMessages {
         match self {
             Self::Input { messages, .. } | Self::Output { messages, .. } => messages,
         }
@@ -103,7 +62,7 @@ impl Conversation {
     }
 
     #[cfg(test)]
-    pub(crate) fn canonical_messages(&self) -> CanonicalChatMessages {
+    pub(crate) fn canonical_messages(&self) -> NormalizedChatMessages {
         self.leaf_paths()
             .into_iter()
             .next()
@@ -167,14 +126,14 @@ impl Conversation {
         Some(path.into_iter().map(|index| &self.nodes[index]).collect())
     }
 
-    fn messages_for_path(&self, path: &[usize]) -> CanonicalChatMessages {
+    fn messages_for_path(&self, path: &[usize]) -> NormalizedChatMessages {
         let messages = path
             .iter()
             .flat_map(|index| self.nodes[*index].segment.messages().as_slice())
             .cloned()
             .collect();
 
-        CanonicalChatMessages(messages)
+        NormalizedChatMessages(messages)
     }
 
     fn tokens_for_path(&self, path: &[usize]) -> Vec<u32> {
@@ -185,14 +144,14 @@ impl Conversation {
     }
 
     #[cfg(test)]
-    fn messages_for_nodes(nodes: &[&ConversationNode]) -> CanonicalChatMessages {
+    fn messages_for_nodes(nodes: &[&ConversationNode]) -> NormalizedChatMessages {
         let messages = nodes
             .iter()
             .flat_map(|node| node.segment.messages().as_slice())
             .cloned()
             .collect();
 
-        CanonicalChatMessages(messages)
+        NormalizedChatMessages(messages)
     }
 
     #[cfg(test)]
@@ -278,8 +237,8 @@ pub(crate) struct PendingConversationTurn {
     pub(crate) model: String,
     pub(crate) tools: Option<Value>,
     pub(crate) tool_call_format: ToolCallFormat,
-    pub(crate) all_input_messages: CanonicalChatMessages,
-    pub(crate) input_messages: CanonicalChatMessages,
+    pub(crate) all_input_messages: NormalizedChatMessages,
+    pub(crate) input_messages: NormalizedChatMessages,
     pub(crate) input_tokens: Vec<u32>,
     pub(crate) full_input_tokens: Vec<u32>,
 }
@@ -294,9 +253,9 @@ pub(crate) struct ConversationMetadata {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompletedConversationTurn {
-    pub(crate) input_messages: CanonicalChatMessages,
+    pub(crate) input_messages: NormalizedChatMessages,
     pub(crate) input_tokens: Vec<u32>,
-    pub(crate) output_messages: CanonicalChatMessages,
+    pub(crate) output_messages: NormalizedChatMessages,
     pub(crate) output_tokens: Vec<u32>,
     pub(crate) logprobs: Vec<f64>,
     pub(crate) routed_experts: Option<RoutedExperts>,
@@ -322,7 +281,7 @@ impl ConversationStore {
         model: &str,
         tools: Option<&Value>,
         tool_call_format: ToolCallFormat,
-        messages: &CanonicalChatMessages,
+        messages: &NormalizedChatMessages,
     ) -> Option<ConversationMatch> {
         let settings = ConversationSettings {
             group_id,
@@ -586,7 +545,7 @@ mod tests {
         serde_json::json!({"role": role, "content": content})
     }
 
-    fn messages(messages: Vec<Value>) -> CanonicalChatMessages {
+    fn messages(messages: Vec<Value>) -> NormalizedChatMessages {
         messages.into()
     }
 

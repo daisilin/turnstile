@@ -23,15 +23,13 @@ I need to find all Python test files in the project directory.
 
 <tool_call>
 {"name": "bash", "arguments": {"command": "find /workspace -name test_*.py -type f"}}
-</tool_call>
-<tool_call>
-{"name": "bash", "arguments": {"command": "find /workspace -name test_*.py -type f"}}
 </tool_call><|im_end|>
 <|im_start|>user
 <tool_response>
 /workspace/tests/test_parser.py
 /workspace/tests/test_utils.py
-</tool_response><|im_end|>
+</tool_response>
+<|im_end|>
 <|im_start|>user
 Run the parser tests.<|im_end|>
 <|im_start|>assistant

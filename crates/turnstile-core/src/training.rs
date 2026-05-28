@@ -179,22 +179,21 @@ pub(crate) async fn delete_training_sequences(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::{
-        CanonicalChatMessages, CompletedConversationTurn, ConversationMetadata, ConversationStore,
-    };
+    use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
+    use crate::normalized::NormalizedChatMessages;
     use crate::output::ToolCallFormat;
 
     #[test]
     fn input_output_segments_flatten_into_one_token_list() {
         let seq = build_training_sequence(&[
             ConversationSegment::Input {
-                messages: CanonicalChatMessages::from(vec![
+                messages: NormalizedChatMessages::from(vec![
                     serde_json::json!({"role": "user", "content": "hi"}),
                 ]),
                 tokens: vec![1, 2, 3],
             },
             ConversationSegment::Output {
-                messages: CanonicalChatMessages::from(vec![
+                messages: NormalizedChatMessages::from(vec![
                     serde_json::json!({"role": "assistant", "content": "hello"}),
                 ]),
                 tokens: vec![4, 5],
@@ -210,20 +209,20 @@ mod tests {
     fn input_output_input_output_segment_info_and_logprobs_align() {
         let seq = build_training_sequence(&[
             ConversationSegment::Input {
-                messages: CanonicalChatMessages::default(),
+                messages: NormalizedChatMessages::default(),
                 tokens: vec![1, 2],
             },
             ConversationSegment::Output {
-                messages: CanonicalChatMessages::default(),
+                messages: NormalizedChatMessages::default(),
                 tokens: vec![3],
                 logprobs: vec![-0.3],
             },
             ConversationSegment::Input {
-                messages: CanonicalChatMessages::default(),
+                messages: NormalizedChatMessages::default(),
                 tokens: vec![4, 5],
             },
             ConversationSegment::Output {
-                messages: CanonicalChatMessages::default(),
+                messages: NormalizedChatMessages::default(),
                 tokens: vec![6, 7],
                 logprobs: vec![-0.6, -0.7],
             },
@@ -393,7 +392,7 @@ mod tests {
                 "test",
                 None,
                 ToolCallFormat::QwenToolCall,
-                &CanonicalChatMessages::from(vec![
+                &NormalizedChatMessages::from(vec![
                     serde_json::json!({"role": "user", "content": "prompt"}),
                     serde_json::json!({"role": "assistant", "content": "first"}),
                     serde_json::json!({"role": "user", "content": "again"}),
@@ -438,9 +437,9 @@ mod tests {
                 tool_call_format: ToolCallFormat::QwenToolCall,
             },
             CompletedConversationTurn {
-                input_messages: CanonicalChatMessages::default(),
+                input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![1, 2],
-                output_messages: CanonicalChatMessages::default(),
+                output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
                 routed_experts: Some(vec![1, 2]),
@@ -466,9 +465,9 @@ mod tests {
                 tool_call_format: ToolCallFormat::QwenToolCall,
             },
             CompletedConversationTurn {
-                input_messages: CanonicalChatMessages::default(),
+                input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![1, 2],
-                output_messages: CanonicalChatMessages::default(),
+                output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
                 routed_experts: Some(vec![1, 2]),
@@ -480,9 +479,9 @@ mod tests {
         assert!(store.append_turn(
             id,
             CompletedConversationTurn {
-                input_messages: CanonicalChatMessages::default(),
+                input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![4],
-                output_messages: CanonicalChatMessages::default(),
+                output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![5],
                 logprobs: vec![-0.5],
                 routed_experts: Some(vec![1, 2, 3]),
@@ -508,9 +507,9 @@ mod tests {
                 tool_call_format: ToolCallFormat::QwenToolCall,
             },
             CompletedConversationTurn {
-                input_messages: CanonicalChatMessages::default(),
+                input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![1, 2],
-                output_messages: CanonicalChatMessages::default(),
+                output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
                 routed_experts: None,
@@ -522,9 +521,9 @@ mod tests {
         assert!(store.append_turn(
             id,
             CompletedConversationTurn {
-                input_messages: CanonicalChatMessages::default(),
+                input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![4, 5],
-                output_messages: CanonicalChatMessages::default(),
+                output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![6],
                 logprobs: vec![-0.6],
                 routed_experts: None,

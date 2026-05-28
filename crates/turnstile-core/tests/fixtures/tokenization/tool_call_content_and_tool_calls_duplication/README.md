@@ -13,15 +13,17 @@ adjacent training sequences.
 
 2. `request_2`: full history including the assistant message with both
    `content` and `tool_calls`, tool result, and a follow-up user message.
-   The `input_tokens` show the BUGGY full re-render where the assistant turn
-   contains two `<tool_call>` blocks (one from content, one from tool_calls).
+   The `input_tokens` show the fixed stateful replay path: the assistant output
+   from `request_1` is replayed from stored tokens, then the tool response and
+   follow-up user suffix are appended.
 
 ## Bug: prefix consistency violation
 
-Sequence 1 tokens are NOT a prefix of sequence 2 tokens. Turnstile matches the
-shared system/user prompt, but misses the assistant-output prefix and exports two
-training sequences for this rollout. The token divergence occurs at the end of
-the assistant turn where sequence 1 has `<|im_end|>` but sequence 2 has an extra
+The regression this fixture guards against is sequence 1 tokens not being a
+prefix of sequence 2 tokens. The bad behavior matched only the shared
+system/user prompt, missed the assistant-output prefix, then full re-rendered
+the request history. Token divergence occurred at the end of the assistant turn
+where sequence 1 had `<|im_end|>` but sequence 2 had an extra
 `\n<tool_call>\n...` before closing.
 
 ```
@@ -29,11 +31,10 @@ seq1: ...find /testbed -name c_cpp.py"}}\n</tool_call><|im_end|>
 seq2: ...find /testbed -name c_cpp.py"}}\n</tool_call>\n<tool_call>\n{"name": "bash", ...
 ```
 
-The expected `training.json` documents the current behavior:
+The expected `training.json` documents the fixed behavior:
 
 ```
-sequence 1: [request_1 input, request_1 output]
-sequence 2: [shared request_1 input, duplicated request_2 suffix input, request_2 output]
+sequence 1: [request_1 input, request_1 output, request_2 suffix input, request_2 output]
 ```
 
 ## Root cause

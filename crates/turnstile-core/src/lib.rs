@@ -5,6 +5,7 @@ pub mod error;
 #[doc(hidden)]
 pub mod fixture_support;
 mod groups;
+mod normalized;
 mod output;
 mod routed_experts;
 mod server;

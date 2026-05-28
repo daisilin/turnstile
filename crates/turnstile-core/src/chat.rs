@@ -1,12 +1,9 @@
 use async_openai::types::chat::{
     ChatChoice, ChatChoiceStream, ChatCompletionMessageToolCall,
     ChatCompletionMessageToolCallChunk, ChatCompletionMessageToolCalls,
-    ChatCompletionRequestAssistantMessage, ChatCompletionRequestAssistantMessageContent,
-    ChatCompletionRequestMessage, ChatCompletionRequestToolMessageContent,
-    ChatCompletionRequestUserMessageContent, ChatCompletionResponseMessage,
-    ChatCompletionStreamResponseDelta, CompletionUsage, CreateChatCompletionRequest,
-    CreateChatCompletionResponse, CreateChatCompletionStreamResponse, FinishReason, FunctionCall,
-    FunctionCallStream, FunctionType, Role, StopConfiguration,
+    ChatCompletionResponseMessage, ChatCompletionStreamResponseDelta, CompletionUsage,
+    CreateChatCompletionRequest, CreateChatCompletionResponse, CreateChatCompletionStreamResponse,
+    FinishReason, FunctionCall, FunctionCallStream, FunctionType, Role, StopConfiguration,
 };
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -18,10 +15,10 @@ use tokio_stream::StreamExt;
 use tracing::Instrument;
 
 use crate::conversation::{
-    CanonicalChatMessages, CompletedConversationTurn, ConversationMetadata, ConversationTarget,
-    PendingConversationTurn,
+    CompletedConversationTurn, ConversationMetadata, ConversationTarget, PendingConversationTurn,
 };
 use crate::error::AppError;
+use crate::normalized::{NormalizedChatMessage, NormalizedChatMessages, NormalizedRole};
 use crate::output::{ToolCallFormat, parse_tool_calls};
 use crate::routed_experts::RoutedExperts;
 use crate::sglang::{GenerateRequest, SamplingParams, SglangFinishReason};
@@ -227,67 +224,32 @@ impl Drop for BackendAbortOnDrop {
     }
 }
 
-fn openai_messages_to_values(
-    messages: &[ChatCompletionRequestMessage],
-) -> Result<Vec<serde_json::Value>, AppError> {
-    let value = serde_json::to_value(messages)
-        .map_err(|e| AppError::BadRequest(format!("message serialization error: {e}")))?;
-    serde_json::from_value(value)
-        .map_err(|e| AppError::BadRequest(format!("message canonicalization error: {e}")))
-}
-
-fn restore_openai_message_values(messages: &mut [serde_json::Value]) {
-    for message in messages {
-        if let Some(object) = message.as_object_mut() {
-            object.remove("reasoning_content");
-        }
-
-        let Some(tool_calls) = message.get_mut("tool_calls").and_then(|v| v.as_array_mut()) else {
-            continue;
-        };
-        for tool_call in tool_calls {
-            let Some(arguments) = tool_call.pointer_mut("/function/arguments") else {
-                continue;
-            };
-            if !arguments.is_string() {
-                *arguments = serde_json::Value::String(arguments.to_string());
-            }
-        }
-    }
-}
-
-fn canonicalize_openai_messages(
-    messages: Vec<ChatCompletionRequestMessage>,
-    tool_call_format: ToolCallFormat,
-) -> Result<CanonicalChatMessages, AppError> {
-    let mut values = openai_messages_to_values(&messages)?;
-    prepare_messages_for_template(&mut values, tool_call_format);
-    restore_openai_message_values(&mut values);
-    let messages = serde_json::from_value::<Vec<ChatCompletionRequestMessage>>(
-        serde_json::Value::Array(values),
-    )
-    .map_err(|e| AppError::BadRequest(format!("message canonicalization error: {e}")))?;
-    Ok(messages.into())
-}
-
 fn messages_for_template(
-    messages: &CanonicalChatMessages,
+    messages: &NormalizedChatMessages,
     tool_call_format: ToolCallFormat,
 ) -> Result<Vec<serde_json::Value>, AppError> {
-    let mut values = openai_messages_to_values(messages.as_slice())?;
+    let mut values = messages.to_model_input_values();
     prepare_messages_for_template(&mut values, tool_call_format);
     Ok(values)
 }
 
-// Copies req.messages and req.tools into owned values and applies the
-// sglang-compatible transforms. Messages are stored as canonical OpenAI chat
-// messages; template-only JSON tweaks are applied again at render time.
-pub(crate) fn serialize_request_for_template(
+pub(crate) fn normalize_request_for_matching(
     req: &CreateChatCompletionRequest,
-    tool_call_format: ToolCallFormat,
-) -> Result<(CanonicalChatMessages, Option<serde_json::Value>), AppError> {
-    let messages = canonicalize_openai_messages(req.messages.clone(), tool_call_format)?;
+) -> Result<(NormalizedChatMessages, Option<serde_json::Value>), AppError> {
+    let messages = NormalizedChatMessages::from_oai(req.messages.clone())
+        .map_err(|e| AppError::BadRequest(format!("message normalization error: {e}")))?;
+    let tools = req
+        .tools
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| AppError::BadRequest(format!("tools serialization error: {e}")))?;
+    Ok((messages, tools))
+}
 
+fn tools_for_template(
+    req: &CreateChatCompletionRequest,
+) -> Result<Option<serde_json::Value>, AppError> {
     let mut tools = req
         .tools
         .as_ref()
@@ -297,8 +259,18 @@ pub(crate) fn serialize_request_for_template(
     if let Some(t) = tools.as_mut() {
         normalize_tools_for_template(t);
     }
+    Ok(tools)
+}
 
-    Ok((messages, tools))
+// Fixture/rendering helper: normalized messages plus sglang-compatible tools.
+// Matching uses normalize_request_for_matching(), which returns normalized
+// messages plus the raw tool JSON used for conversation identity.
+pub(crate) fn serialize_request_for_template(
+    req: &CreateChatCompletionRequest,
+    _tool_call_format: ToolCallFormat,
+) -> Result<(NormalizedChatMessages, Option<serde_json::Value>), AppError> {
+    let (messages, _) = normalize_request_for_matching(req)?;
+    Ok((messages, tools_for_template(req)?))
 }
 
 // Renders the chat template with the given messages/tools and tokenizes the
@@ -306,7 +278,7 @@ pub(crate) fn serialize_request_for_template(
 // both exercise the same pipeline.
 pub(crate) fn render_and_tokenize(
     state: &AppState,
-    messages: &CanonicalChatMessages,
+    messages: &NormalizedChatMessages,
     tools: Option<&serde_json::Value>,
 ) -> Result<(String, Vec<u32>), AppError> {
     let messages = messages_for_template(messages, state.tool_call_format)?;
@@ -337,20 +309,14 @@ enum QwenSuffixMessage {
 }
 
 impl QwenSuffixMessage {
-    fn from_chat_message(message: &ChatCompletionRequestMessage) -> Option<Self> {
-        match message {
-            ChatCompletionRequestMessage::User(message) => match &message.content {
-                ChatCompletionRequestUserMessageContent::Text(content) => Some(Self::User {
-                    content: content.clone(),
-                }),
-                ChatCompletionRequestUserMessageContent::Array(_) => None,
-            },
-            ChatCompletionRequestMessage::Tool(message) => match &message.content {
-                ChatCompletionRequestToolMessageContent::Text(content) => Some(Self::Tool {
-                    content: content.clone(),
-                }),
-                ChatCompletionRequestToolMessageContent::Array(_) => None,
-            },
+    fn from_normalized(message: &NormalizedChatMessage) -> Option<Self> {
+        match message.role {
+            NormalizedRole::User => Some(Self::User {
+                content: message.content_text()?,
+            }),
+            NormalizedRole::Tool => Some(Self::Tool {
+                content: message.content_text()?,
+            }),
             _ => None,
         }
     }
@@ -363,11 +329,11 @@ struct QwenSuffixTurn {
     tool_responses: Vec<String>,
 }
 
-fn qwen_suffix_turns(messages: &CanonicalChatMessages) -> Option<Vec<QwenSuffixTurn>> {
+fn qwen_suffix_turns(messages: &NormalizedChatMessages) -> Option<Vec<QwenSuffixTurn>> {
     let mut turns: Vec<QwenSuffixTurn> = Vec::new();
 
     for message in messages.as_slice() {
-        match QwenSuffixMessage::from_chat_message(message)? {
+        match QwenSuffixMessage::from_normalized(message)? {
             QwenSuffixMessage::User { content } => turns.push(QwenSuffixTurn {
                 role: "user",
                 content,
@@ -392,7 +358,7 @@ fn qwen_suffix_turns(messages: &CanonicalChatMessages) -> Option<Vec<QwenSuffixT
 
 fn render_qwen_suffix_messages(
     state: &AppState,
-    messages: &CanonicalChatMessages,
+    messages: &NormalizedChatMessages,
 ) -> Result<Option<String>, AppError> {
     let Some(turns) = qwen_suffix_turns(messages) else {
         return Ok(None);
@@ -414,7 +380,7 @@ fn render_qwen_suffix_messages(
 
 fn tokenize_suffix(
     state: &AppState,
-    suffix_messages: &CanonicalChatMessages,
+    suffix_messages: &NormalizedChatMessages,
 ) -> Result<Option<(String, Vec<u32>)>, AppError> {
     let Some(suffix_prompt) = render_qwen_suffix_messages(state, suffix_messages)? else {
         return Ok(None);
@@ -427,12 +393,20 @@ fn tokenize_suffix(
     Ok(Some((suffix_prompt, encoding.get_ids().to_vec())))
 }
 
+fn suffix_starts_after_replayable_prefix(messages: &NormalizedChatMessages) -> bool {
+    messages
+        .as_slice()
+        .first()
+        .is_some_and(|message| matches!(message.role, NormalizedRole::User | NormalizedRole::Tool))
+}
+
 fn prepare_stateful_input(
     state: &AppState,
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
-    messages: &CanonicalChatMessages,
-    tools_json: Option<&serde_json::Value>,
+    messages: &NormalizedChatMessages,
+    match_tools: Option<&serde_json::Value>,
+    template_tools: Option<&serde_json::Value>,
 ) -> Result<(Vec<u32>, String, PendingConversationTurn), AppError> {
     let all_input_messages = messages.clone();
     let matched = {
@@ -443,7 +417,7 @@ fn prepare_stateful_input(
         conversations.find_longest_prefix(
             &group_id.0,
             &req.model,
-            tools_json,
+            match_tools,
             state.tool_call_format,
             &all_input_messages,
         )
@@ -461,7 +435,7 @@ fn prepare_stateful_input(
                 target: ConversationTarget::Append(matched.id),
                 group_id: group_id.0.clone(),
                 model: req.model.clone(),
-                tools: tools_json.cloned(),
+                tools: match_tools.cloned(),
                 tool_call_format: state.tool_call_format,
                 all_input_messages,
                 input_messages: suffix_messages,
@@ -482,7 +456,7 @@ fn prepare_stateful_input(
                 target: ConversationTarget::Append(matched.id),
                 group_id: group_id.0.clone(),
                 model: req.model.clone(),
-                tools: tools_json.cloned(),
+                tools: match_tools.cloned(),
                 tool_call_format: state.tool_call_format,
                 all_input_messages,
                 input_messages: suffix_messages,
@@ -492,48 +466,26 @@ fn prepare_stateful_input(
             return Ok((input_ids, rendered_prompt, pending_turn));
         }
 
-        let (rendered_prompt, input_ids) = render_and_tokenize(state, messages, tools_json)?;
-        if input_ids.starts_with(&matched.tokens) {
-            let suffix_tokens = input_ids[matched.tokens.len()..].to_vec();
-            let pending_turn = PendingConversationTurn {
-                target: ConversationTarget::Append(matched.id),
-                group_id: group_id.0.clone(),
-                model: req.model.clone(),
-                tools: tools_json.cloned(),
-                tool_call_format: state.tool_call_format,
-                all_input_messages,
-                input_messages: suffix_messages,
-                input_tokens: suffix_tokens,
-                full_input_tokens: input_ids.clone(),
-            };
-            return Ok((input_ids, rendered_prompt, pending_turn));
+        if suffix_starts_after_replayable_prefix(&suffix_messages) {
+            return Err(AppError::BadRequest(
+                "conversation prefix matched, but the unmatched suffix cannot be incrementally rendered"
+                    .to_string(),
+            ));
         }
 
         tracing::debug!(
             group_id = %group_id.0,
             model = %req.model,
-            "conversation prefix matched but suffix shape is unsupported; starting a new conversation"
+            "normalized message prefix is not replayable for the unmatched suffix; starting a new conversation"
         );
-        let pending_turn = PendingConversationTurn {
-            target: ConversationTarget::New,
-            group_id: group_id.0.clone(),
-            model: req.model.clone(),
-            tools: tools_json.cloned(),
-            tool_call_format: state.tool_call_format,
-            all_input_messages: all_input_messages.clone(),
-            input_messages: all_input_messages,
-            input_tokens: input_ids.clone(),
-            full_input_tokens: input_ids.clone(),
-        };
-        return Ok((input_ids, rendered_prompt, pending_turn));
     }
 
-    let (prompt, input_ids) = render_and_tokenize(state, messages, tools_json)?;
+    let (prompt, input_ids) = render_and_tokenize(state, messages, template_tools)?;
     let pending_turn = PendingConversationTurn {
         target: ConversationTarget::New,
         group_id: group_id.0.clone(),
         model: req.model.clone(),
-        tools: tools_json.cloned(),
+        tools: match_tools.cloned(),
         tool_call_format: state.tool_call_format,
         all_input_messages: all_input_messages.clone(),
         input_messages: all_input_messages,
@@ -577,9 +529,16 @@ async fn call_backend(
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<BackendResult, AppError> {
-    let (messages, tools_json) = serialize_request_for_template(req, state.tool_call_format)?;
-    let (input_ids, prompt, pending_turn) =
-        prepare_stateful_input(state, group_id, req, &messages, tools_json.as_ref())?;
+    let (messages, match_tools) = normalize_request_for_matching(req)?;
+    let template_tools = tools_for_template(req)?;
+    let (input_ids, prompt, pending_turn) = prepare_stateful_input(
+        state,
+        group_id,
+        req,
+        &messages,
+        match_tools.as_ref(),
+        template_tools.as_ref(),
+    )?;
     tracing::Span::current().record("input_tokens", input_ids.len());
 
     let requested_max_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
@@ -668,33 +627,10 @@ async fn call_backend(
     })
 }
 
-#[allow(deprecated)]
-fn canonical_assistant_messages(
-    parsed: &ParsedOutput,
-    tool_call_format: ToolCallFormat,
-) -> Result<CanonicalChatMessages, AppError> {
-    canonicalize_openai_messages(
-        vec![ChatCompletionRequestMessage::Assistant(
-            ChatCompletionRequestAssistantMessage {
-                content: parsed
-                    .content
-                    .clone()
-                    .map(ChatCompletionRequestAssistantMessageContent::Text),
-                refusal: None,
-                name: None,
-                audio: None,
-                tool_calls: parsed.tool_calls.clone(),
-                function_call: None,
-            },
-        )],
-        tool_call_format,
-    )
-}
-
 fn record_conversation_turn(
     state: &AppState,
     result: &BackendResult,
-    output_messages: CanonicalChatMessages,
+    output_messages: NormalizedChatMessages,
 ) {
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -712,8 +648,8 @@ fn record_conversation_turn(
         tools: pending.tools.clone(),
         tool_call_format: pending.tool_call_format,
     };
-    let turn =
-        |input_messages: CanonicalChatMessages, input_tokens: Vec<u32>| CompletedConversationTurn {
+    let turn = |input_messages: NormalizedChatMessages, input_tokens: Vec<u32>| {
+        CompletedConversationTurn {
             input_messages,
             input_tokens,
             output_messages: output_messages.clone(),
@@ -723,7 +659,8 @@ fn record_conversation_turn(
             weight_version: result.weight_version.clone(),
             output_resumable: result.output_resumable,
             timestamp,
-        };
+        }
+    };
 
     match pending.target {
         ConversationTarget::New => {
@@ -853,9 +790,8 @@ async fn complete(
     if let Some(finish_reason) = result.finish_reason_override {
         parsed_output.finish_reason = finish_reason;
     }
-    let assistant_messages = canonical_assistant_messages(&parsed_output, state.tool_call_format)?;
 
-    record_conversation_turn(state, &result, assistant_messages);
+    record_conversation_turn(state, &result, parsed_output.messages.clone());
 
     if let Some(ref log_path) = state.request_log_path {
         let messages_json = serde_json::to_value(&req.messages).unwrap_or_default();
@@ -953,7 +889,7 @@ fn build_stream_chunks_from_parsed(
         system_fingerprint: None,
     });
 
-    if let Some(ref content) = parsed.content {
+    if let Some(content) = parsed.assistant_content() {
         chunks.push(CreateChatCompletionStreamResponse {
             id: id.to_string(),
             object: "chat.completion.chunk".to_string(),
@@ -963,7 +899,7 @@ fn build_stream_chunks_from_parsed(
                 index: 0,
                 delta: ChatCompletionStreamResponseDelta {
                     role: None,
-                    content: Some(content.clone()),
+                    content: Some(content),
                     tool_calls: None,
                     refusal: None,
                     function_call: None,
@@ -977,7 +913,7 @@ fn build_stream_chunks_from_parsed(
         });
     }
 
-    if let Some(ref tool_calls) = parsed.tool_calls {
+    if let Some(tool_calls) = parsed.assistant_tool_calls() {
         for (i, tc) in tool_calls.iter().enumerate() {
             let (tc_id, name, arguments) = match tc {
                 async_openai::types::chat::ChatCompletionMessageToolCalls::Function(f) => (

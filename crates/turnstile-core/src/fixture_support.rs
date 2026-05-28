@@ -6,7 +6,10 @@ use async_openai::types::chat::{CreateChatCompletionRequest, StopConfiguration};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{self, Backend};
+use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
 use crate::error::AppError;
+use crate::normalized::{NormalizedChatMessages, NormalizedRole};
+use crate::output::parse_tool_calls;
 use crate::routed_experts;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{chat, load_model, training};
@@ -201,266 +204,103 @@ pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
         .collect()
 }
 
-fn push_weight_version_marker(
-    weight_versions: &mut Vec<(usize, String)>,
-    offset: usize,
-    weight_version: Option<String>,
-) {
-    let Some(weight_version) = weight_version else {
-        return;
-    };
-    if weight_versions
-        .last()
-        .is_none_or(|(_, previous)| previous != &weight_version)
-    {
-        weight_versions.push((offset, weight_version));
-    }
-}
+fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
+    const FIXTURE_GROUP_ID: &str = "fixture";
+    let mut conversations = ConversationStore::default();
 
-#[derive(Clone)]
-enum FixtureTrainingSegment {
-    Input {
-        tokens: Vec<u32>,
-    },
-    Output {
-        tokens: Vec<u32>,
-        logprobs: Vec<f64>,
-    },
-}
-
-#[derive(Clone)]
-struct FixtureTrainingNode {
-    parent: Option<usize>,
-    children: Vec<usize>,
-    segment: FixtureTrainingSegment,
-    routed_experts: Option<String>,
-    weight_version: Option<String>,
-    resumable: bool,
-}
-
-#[derive(Default)]
-struct FixtureTrainingTree {
-    roots: Vec<usize>,
-    nodes: Vec<FixtureTrainingNode>,
-}
-
-impl FixtureTrainingTree {
-    fn push_node(&mut self, parent: Option<usize>, node: FixtureTrainingNode) -> usize {
-        let index = self.nodes.len();
-        if let Some(parent) = parent {
-            self.nodes[parent].children.push(index);
-        } else {
-            self.roots.push(index);
-        }
-        self.nodes.push(node);
-        index
-    }
-
-    fn path_to_node(&self, index: usize) -> Vec<usize> {
-        let mut path = Vec::new();
-        let mut current = Some(index);
-        while let Some(index) = current {
-            path.push(index);
-            current = self.nodes[index].parent;
-        }
-        path.reverse();
-        path
-    }
-
-    fn tokens_for_path(&self, path: &[usize]) -> Vec<u32> {
-        path.iter()
-            .flat_map(|index| match &self.nodes[*index].segment {
-                FixtureTrainingSegment::Input { tokens }
-                | FixtureTrainingSegment::Output { tokens, .. } => tokens.as_slice(),
-            })
-            .copied()
-            .collect()
-    }
-
-    fn path_is_resumable(&self, path: &[usize]) -> bool {
-        path.iter().all(|index| self.nodes[*index].resumable)
-    }
-
-    fn find_longest_prefix(
-        &self,
-        input_tokens: &[u32],
-        routed_experts: Option<&str>,
-    ) -> Option<usize> {
-        let mut best = None;
-        let mut best_len = 0;
-
-        for (index, node) in self.nodes.iter().enumerate() {
-            if !fixture_routed_experts_extend_previous(
-                node.routed_experts.as_deref(),
-                routed_experts,
-            ) {
-                continue;
-            }
-
-            let path = self.path_to_node(index);
-            if !self.path_is_resumable(&path) {
-                continue;
-            }
-            let tokens = self.tokens_for_path(&path);
-            if tokens.len() <= input_tokens.len()
-                && input_tokens.starts_with(&tokens)
-                && tokens.len() > best_len
-            {
-                best = Some(index);
-                best_len = tokens.len();
-            }
-        }
-
-        best
-    }
-
-    fn append_fixture(&mut self, fixture: &RequestFixture) {
+    for fixture in fixtures {
+        let request: CreateChatCompletionRequest = serde_json::from_value(fixture.request.clone())
+            .unwrap_or_else(|e| {
+                panic!("fixture request should match CreateChatCompletionRequest: {e}")
+            });
+        let state = load_model(&request.model, noop_backend());
+        let (messages, tools) = chat::normalize_request_for_matching(&request)
+            .unwrap_or_else(|e| panic!("fixture request should normalize: {e}"));
         let response = parse_sglang_response(fixture);
         let output_logprobs = output_logprobs_for_response(&response);
-        let matched = self.find_longest_prefix(
-            &fixture.input_tokens,
-            response.meta_info.routed_experts.as_deref(),
-        );
-
-        let output_parent = if let Some(index) = matched {
-            let path = self.path_to_node(index);
-            let overlap_len = self.tokens_for_path(&path).len();
-            let new_input = fixture.input_tokens[overlap_len..].to_vec();
-
-            if new_input.is_empty() {
-                index
-            } else {
-                self.push_node(
-                    Some(index),
-                    FixtureTrainingNode {
-                        parent: Some(index),
-                        children: Vec::new(),
-                        segment: FixtureTrainingSegment::Input { tokens: new_input },
-                        routed_experts: self.nodes[index].routed_experts.clone(),
-                        weight_version: None,
-                        resumable: true,
-                    },
-                )
-            }
-        } else {
-            self.push_node(
-                None,
-                FixtureTrainingNode {
-                    parent: None,
-                    children: Vec::new(),
-                    segment: FixtureTrainingSegment::Input {
-                        tokens: fixture.input_tokens.clone(),
-                    },
-                    routed_experts: None,
-                    weight_version: None,
-                    resumable: true,
-                },
-            )
-        };
-
+        let output_text = decode_tokens(&request.model, &response.output_ids, true)
+            .unwrap_or_else(|e| panic!("fixture output should decode: {e}"));
+        let mut parsed_output = parse_tool_calls(&output_text, state.tool_call_format, true);
+        if let Some(finish_reason) = response
+            .meta_info
+            .finish_reason
+            .as_ref()
+            .and_then(chat::sglang_finish_reason_override)
+        {
+            parsed_output.finish_reason = finish_reason;
+        }
         let output_resumable = response
             .meta_info
             .finish_reason
             .as_ref()
             .is_none_or(|reason| !reason.is_length());
-        self.push_node(
-            Some(output_parent),
-            FixtureTrainingNode {
-                parent: Some(output_parent),
-                children: Vec::new(),
-                segment: FixtureTrainingSegment::Output {
-                    tokens: response.output_ids,
-                    logprobs: output_logprobs,
-                },
-                routed_experts: response.meta_info.routed_experts,
-                weight_version: response.meta_info.weight_version,
-                resumable: output_resumable,
-            },
+
+        let metadata = || ConversationMetadata {
+            group_id: FIXTURE_GROUP_ID.to_string(),
+            model: request.model.clone(),
+            tools: tools.clone(),
+            tool_call_format: state.tool_call_format,
+        };
+        let turn = |input_messages, input_tokens| CompletedConversationTurn {
+            input_messages,
+            input_tokens,
+            output_messages: parsed_output.messages.clone(),
+            output_tokens: response.output_ids.clone(),
+            logprobs: output_logprobs.clone(),
+            routed_experts: response
+                .meta_info
+                .routed_experts
+                .as_deref()
+                .map(decode_fixture_routed_experts),
+            weight_version: response.meta_info.weight_version.clone(),
+            output_resumable,
+            timestamp: FIXTURE_CREATED as u64,
+        };
+
+        let matched = conversations.find_longest_prefix(
+            FIXTURE_GROUP_ID,
+            &request.model,
+            tools.as_ref(),
+            state.tool_call_format,
+            &messages,
         );
-    }
 
-    fn leaf_paths(&self) -> Vec<Vec<usize>> {
-        let mut paths = Vec::new();
-        for root in &self.roots {
-            self.collect_leaf_paths(*root, &mut Vec::new(), &mut paths);
-        }
-        paths
-    }
+        if let Some(matched) = matched {
+            let suffix_messages = messages.suffix_from(matched.prefix_len);
+            if !suffix_messages.is_empty()
+                && !fixture_suffix_starts_after_replayable_prefix(&suffix_messages)
+            {
+                conversations.start_conversation(
+                    metadata(),
+                    turn(messages.clone(), fixture.input_tokens.clone()),
+                );
+                continue;
+            }
 
-    fn collect_leaf_paths(&self, index: usize, path: &mut Vec<usize>, paths: &mut Vec<Vec<usize>>) {
-        path.push(index);
-        if self.nodes[index].children.is_empty() {
-            paths.push(path.clone());
+            let suffix_tokens = if suffix_messages.is_empty() {
+                Vec::new()
+            } else {
+                assert!(
+                    fixture.input_tokens.starts_with(&matched.tokens),
+                    "fixture input tokens should replay the normalized message prefix"
+                );
+                fixture.input_tokens[matched.tokens.len()..].to_vec()
+            };
+            if !conversations.append_turn(matched.id, turn(suffix_messages, suffix_tokens)) {
+                conversations.start_conversation(
+                    metadata(),
+                    turn(messages.clone(), fixture.input_tokens.clone()),
+                );
+            }
         } else {
-            for child in &self.nodes[index].children {
-                self.collect_leaf_paths(*child, path, paths);
-            }
-        }
-        path.pop();
-    }
-
-    fn sequence_for_path(&self, path: &[usize]) -> training::TrainingSequence {
-        let mut tokens = Vec::new();
-        let mut logprobs = Vec::new();
-        let mut segment_info = Vec::new();
-        let mut weight_versions = Vec::new();
-        let mut offset = 0;
-        let mut last_input_start = 0;
-
-        for index in path {
-            let node = &self.nodes[*index];
-            match &node.segment {
-                FixtureTrainingSegment::Input {
-                    tokens: input_tokens,
-                } => {
-                    last_input_start = offset;
-                    offset += input_tokens.len();
-                    tokens.extend_from_slice(input_tokens);
-                    logprobs.extend(std::iter::repeat_n(0.0, input_tokens.len()));
-                    training::push_segment_info(&mut segment_info, false, input_tokens.len());
-                }
-                FixtureTrainingSegment::Output {
-                    tokens: output_tokens,
-                    logprobs: output_logprobs,
-                } => {
-                    push_weight_version_marker(
-                        &mut weight_versions,
-                        last_input_start,
-                        node.weight_version.clone(),
-                    );
-                    offset += output_tokens.len();
-                    tokens.extend_from_slice(output_tokens);
-                    logprobs.extend_from_slice(output_logprobs);
-                    training::push_segment_info(&mut segment_info, true, output_tokens.len());
-                }
-            }
-        }
-
-        training::TrainingSequence {
-            tokens,
-            logprobs,
-            segment_info,
-            weight_versions,
-            routed_experts: path
-                .last()
-                .and_then(|index| self.nodes[*index].routed_experts.clone()),
+            conversations.start_conversation(
+                metadata(),
+                turn(messages.clone(), fixture.input_tokens.clone()),
+            );
         }
     }
 
-    fn sequences(&self) -> Vec<training::TrainingSequence> {
-        self.leaf_paths()
-            .into_iter()
-            .map(|path| self.sequence_for_path(&path))
-            .collect()
-    }
-}
-
-fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
-    let mut tree = FixtureTrainingTree::default();
-    for fixture in fixtures {
-        tree.append_fixture(fixture);
-    }
-    tree.sequences()
+    training::sequences_for_group(&conversations, FIXTURE_GROUP_ID)
 }
 
 fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {
@@ -468,10 +308,11 @@ fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {
         .unwrap_or_else(|e| panic!("fixture routed_experts should decode as int32 ids: {e}"))
 }
 
-fn fixture_routed_experts_extend_previous(previous: Option<&str>, incoming: Option<&str>) -> bool {
-    let previous = previous.map(decode_fixture_routed_experts);
-    let incoming = incoming.map(decode_fixture_routed_experts);
-    routed_experts::incoming_extends_previous(previous.as_deref(), incoming.as_deref())
+fn fixture_suffix_starts_after_replayable_prefix(messages: &NormalizedChatMessages) -> bool {
+    messages
+        .as_slice()
+        .first()
+        .is_some_and(|message| matches!(message.role, NormalizedRole::User | NormalizedRole::Tool))
 }
 
 pub fn training_json(_case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {

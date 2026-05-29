@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -42,12 +43,33 @@ pub struct FixtureSettings {
     pub return_routed_experts: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct RequestFixture {
     pub request: serde_json::Value,
     pub response: serde_json::Value,
     pub input_tokens: Vec<u32>,
     pub sglang_response: serde_json::Value,
+}
+
+pub struct LoadedRequestFixture {
+    pub number: usize,
+    pub name: String,
+    pub path: PathBuf,
+    pub fixture: RequestFixture,
+    pub request: CreateChatCompletionRequest,
+}
+
+pub struct FixtureCase {
+    pub name: String,
+    pub dir: PathBuf,
+    pub settings: FixtureSettings,
+    pub requests: Vec<LoadedRequestFixture>,
+}
+
+impl FixtureCase {
+    pub fn model(&self) -> &str {
+        &self.requests[0].request.model
+    }
 }
 
 struct NoopBackend;
@@ -73,11 +95,11 @@ fn noop_backend() -> Arc<dyn backend::Backend> {
     Arc::new(NoopBackend)
 }
 
-pub fn fixtures_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
 }
 
-pub fn load_fixture_settings(case_dir: &std::path::Path) -> FixtureSettings {
+pub fn load_fixture_settings(case_dir: &Path) -> FixtureSettings {
     let path = case_dir.join("settings.json");
     if !path.exists() {
         return FixtureSettings::default();
@@ -88,6 +110,181 @@ pub fn load_fixture_settings(case_dir: &std::path::Path) -> FixtureSettings {
             .unwrap_or_else(|e| panic!("reading fixture settings {}: {e}", path.display())),
     )
     .unwrap_or_else(|e| panic!("parsing fixture settings {}: {e}", path.display()))
+}
+
+pub fn request_fixture_number(path: &Path) -> Option<usize> {
+    let file_name = path.file_name()?.to_str()?;
+    file_name
+        .strip_prefix("request_")?
+        .strip_suffix(".json")?
+        .parse()
+        .ok()
+}
+
+pub fn request_fixture_paths(case_dir: &Path) -> Vec<(usize, PathBuf)> {
+    let mut paths: Vec<_> = std::fs::read_dir(case_dir)
+        .unwrap_or_else(|e| panic!("cannot read fixture dir {}: {e}", case_dir.display()))
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            request_fixture_number(&path).map(|n| (n, path))
+        })
+        .collect();
+    paths.sort_by_key(|(n, _)| *n);
+    paths
+}
+
+pub fn validate_request_sequence(case: &str, paths: &[(usize, PathBuf)]) {
+    assert!(!paths.is_empty(), "[{case}] missing request_1.json");
+    for (idx, (number, _)) in paths.iter().enumerate() {
+        assert_eq!(
+            *number,
+            idx + 1,
+            "[{case}] request_N.json files must be contiguous starting at request_1.json"
+        );
+    }
+}
+
+pub fn load_request_fixture(case: &str, number: usize, path: PathBuf) -> LoadedRequestFixture {
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let fixture: RequestFixture = serde_json::from_str(
+        &std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("[{case}/{name}] reading fixture: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("[{case}/{name}] parsing fixture: {e}"));
+    let request: CreateChatCompletionRequest = serde_json::from_value(fixture.request.clone())
+        .unwrap_or_else(|e| panic!("[{case}/{name}] parsing request: {e}"));
+    assert!(
+        request.stream != Some(true),
+        "[{case}/{name}] streaming fixtures are not supported"
+    );
+    LoadedRequestFixture {
+        number,
+        name,
+        path,
+        fixture,
+        request,
+    }
+}
+
+pub fn load_request_fixtures(case: &str, case_dir: &Path) -> Vec<LoadedRequestFixture> {
+    let paths = request_fixture_paths(case_dir);
+    validate_request_sequence(case, &paths);
+    paths
+        .into_iter()
+        .map(|(number, path)| load_request_fixture(case, number, path))
+        .collect()
+}
+
+pub fn load_fixture_case(case_dir: PathBuf) -> FixtureCase {
+    let case = case_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let settings = load_fixture_settings(&case_dir);
+    let requests = load_request_fixtures(&case, &case_dir);
+    let model = requests[0].request.model.clone();
+
+    model_config_for_model(&model)
+        .unwrap_or_else(|| panic!("[{case}] unknown fixture model {model}"));
+    for turn in &requests {
+        assert_eq!(
+            turn.request.model, model,
+            "[{case}/{}] all requests in a fixture case must use the same model",
+            turn.name
+        );
+    }
+
+    FixtureCase {
+        name: case,
+        dir: case_dir,
+        settings,
+        requests,
+    }
+}
+
+pub fn load_fixture_cases(root: &Path, only_case: Option<&str>) -> Vec<FixtureCase> {
+    let mut case_dirs: Vec<_> = std::fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", root.display()))
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .filter(|path| {
+            only_case.is_none_or(|wanted| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == wanted)
+            })
+        })
+        .collect();
+    case_dirs.sort();
+
+    let cases: Vec<_> = case_dirs.into_iter().map(load_fixture_case).collect();
+    if let Some(only_case) = only_case {
+        assert!(
+            !cases.is_empty(),
+            "fixture case {only_case:?} was not found in {}",
+            root.display()
+        );
+    }
+    cases
+}
+
+pub fn backend_url_for_alias(alias: &str) -> String {
+    let alias_key = format!("BACKEND_URL_{}", alias.to_uppercase());
+    std::env::var(alias_key)
+        .or_else(|_| std::env::var("BACKEND_URL"))
+        .unwrap_or_else(|_| "http://localhost:30000".to_string())
+}
+
+pub fn write_pretty_json(path: &Path, value: &impl Serialize, label: &str) {
+    std::fs::write(path, serde_json::to_string_pretty(value).unwrap() + "\n")
+        .unwrap_or_else(|e| panic!("{label}: writing {}: {e}", path.display()));
+}
+
+pub fn write_request_fixture(path: &Path, fixture: &RequestFixture) {
+    write_pretty_json(path, fixture, "request fixture");
+}
+
+pub fn request_text_path(case_dir: &Path, request_name: &str) -> PathBuf {
+    case_dir.join(format!("{request_name}.txt"))
+}
+
+pub fn decoded_fixture_text(model: &str, fixture: &RequestFixture) -> Result<String, String> {
+    let response = parse_sglang_response(fixture);
+    let mut combined = fixture.input_tokens.clone();
+    combined.extend_from_slice(&response.output_ids);
+    decode_tokens(model, &combined, false)
+}
+
+pub fn write_decoded_fixture_text(
+    case_dir: &Path,
+    request_name: &str,
+    model: &str,
+    fixture: &RequestFixture,
+) {
+    let decoded = decoded_fixture_text(model, fixture)
+        .unwrap_or_else(|e| panic!("[{}] decoding combined tokens: {e}", request_name));
+    let path = request_text_path(case_dir, request_name);
+    std::fs::write(&path, decoded)
+        .unwrap_or_else(|e| panic!("[{request_name}] writing {}: {e}", path.display()));
+}
+
+pub fn write_training_fixture(case_dir: &Path, case: &str, fixtures: &[RequestFixture]) {
+    let training = training_json(case, fixtures);
+    write_pretty_json(
+        &case_dir.join("training.json"),
+        &training,
+        "training fixture",
+    );
+}
+
+pub fn scaffold_request_fixture(request: serde_json::Value) -> RequestFixture {
+    RequestFixture {
+        request,
+        response: serde_json::Value::Object(serde_json::Map::new()),
+        input_tokens: Vec::new(),
+        sglang_response: serde_json::Value::Object(serde_json::Map::new()),
+    }
+}
+
+pub fn request_fixture_path(case_dir: &Path, number: usize) -> PathBuf {
+    case_dir.join(format!("request_{number}.json"))
 }
 
 pub fn response_id(case: &str, number: usize) -> String {
@@ -182,25 +379,37 @@ pub fn parse_sglang_response(fixture: &RequestFixture) -> GenerateResponse {
         .unwrap_or_else(|e| panic!("fixture sglang_response should match GenerateResponse: {e}"))
 }
 
-pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
-    assert_eq!(
-        response.output_ids.len(),
-        response.meta_info.output_token_logprobs.len(),
-        "sglang_response output_ids and output_token_logprobs length mismatch"
-    );
+pub fn output_logprobs_for_response_checked(
+    response: &GenerateResponse,
+) -> Result<Vec<f64>, String> {
+    if response.output_ids.len() != response.meta_info.output_token_logprobs.len() {
+        return Err(format!(
+            "sglang_response output_ids length {} does not match output_token_logprobs length {}",
+            response.output_ids.len(),
+            response.meta_info.output_token_logprobs.len()
+        ));
+    }
 
-    response
+    let mut logprobs = Vec::with_capacity(response.output_ids.len());
+    for (&output_id, (logprob, logprob_token_id, _)) in response
         .output_ids
         .iter()
         .zip(response.meta_info.output_token_logprobs.iter())
-        .map(|(&output_id, (logprob, logprob_token_id, _))| {
-            assert_eq!(
-                output_id, *logprob_token_id,
-                "sglang_response output_token_logprobs token id does not match output_ids"
-            );
-            *logprob
-        })
-        .collect()
+    {
+        if output_id != *logprob_token_id {
+            return Err(format!(
+                "sglang_response output_token_logprobs token id {logprob_token_id} does not match output_ids token id {output_id}"
+            ));
+        }
+        logprobs.push(*logprob);
+    }
+
+    Ok(logprobs)
+}
+
+pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
+    output_logprobs_for_response_checked(response)
+        .unwrap_or_else(|e| panic!("invalid fixture sglang_response logprobs: {e}"))
 }
 
 fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {

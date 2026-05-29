@@ -75,15 +75,32 @@ created: 1700000000
 
 Streaming requests are intentionally not supported by this fixture system.
 
-## Regenerating fixtures
+## Fixture tooling
 
-Use the standalone Rust regeneration binary against a real sglang backend:
+Use the standalone Rust fixture CLI for creation, validation, and regeneration.
+The CLI shares fixture discovery and JSON handling with the Rust replay test.
+
+Create a new case from a raw OpenAI chat-completion request JSON:
+
+```
+CASE=<case> FROM=/path/to/request.json make new-tokenization-fixture
+```
+
+The new case starts with `request_1.json`; run regeneration before committing it.
+
+Validate existing fixture shape without hitting sglang:
+
+```
+make validate-tokenization-fixtures
+```
+
+Regenerate fixtures against a real sglang backend:
 
 ```
 BACKEND_URL=http://localhost:30000 make regenerate-tokenization-fixtures
 ```
 
-The binary updates request envelopes, `request_N.txt`, and `training.json` from
-the actual backend output. Set `CASE=<case>` to regenerate one case. For cases
-that use a non-default backend, set `BACKEND_URL_<MODEL_ALIAS>`; for example,
-`BACKEND_URL_QWEN1_5_MOE_A2_7B_CHAT=http://localhost:30000`.
+The CLI updates request envelopes, `request_N.txt`, and `training.json` from the
+actual backend output. Set `CASE=<case>` to validate or regenerate one case. For
+cases that use a non-default backend, set `BACKEND_URL_<MODEL_ALIAS>`; for
+example, `BACKEND_URL_QWEN1_5_MOE_A2_7B_CHAT=http://localhost:30000`.

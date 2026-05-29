@@ -592,27 +592,6 @@ mod tests {
 
     use crate::output::ToolCallFormat;
 
-    fn fixtures_dir() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
-    }
-
-    const FIXTURE_CREATED: u32 = 1_700_000_000;
-
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct RequestFixture {
-        request: serde_json::Value,
-        response: serde_json::Value,
-        input_tokens: Vec<u32>,
-        sglang_response: serde_json::Value,
-    }
-
-    struct LoadedRequestFixture {
-        number: usize,
-        name: String,
-        fixture: RequestFixture,
-        request: CreateChatCompletionRequest,
-    }
-
     struct ExpectedBackendCall {
         label: String,
         input_tokens: Vec<u32>,
@@ -715,94 +694,6 @@ mod tests {
         }
     }
 
-    fn fixture_sglang_response(
-        case: &str,
-        name: &str,
-        fixture: &RequestFixture,
-    ) -> GenerateResponse {
-        serde_json::from_value(fixture.sglang_response.clone())
-            .unwrap_or_else(|e| panic!("[{case}/{name}] parsing sglang_response: {e}"))
-    }
-
-    fn fixture_output_logprobs(case: &str, name: &str, response: &GenerateResponse) -> Vec<f64> {
-        assert_eq!(
-            response.output_ids.len(),
-            response.meta_info.output_token_logprobs.len(),
-            "[{case}/{name}] sglang_response output_ids and output_token_logprobs length mismatch"
-        );
-
-        response
-            .output_ids
-            .iter()
-            .zip(response.meta_info.output_token_logprobs.iter())
-            .map(|(&output_id, (logprob, logprob_token_id, _))| {
-                assert_eq!(
-                    output_id, *logprob_token_id,
-                    "[{case}/{name}] sglang_response output_token_logprobs token id does not match output_ids"
-                );
-                *logprob
-            })
-            .collect()
-    }
-
-    fn request_fixture_number(path: &std::path::Path) -> Option<usize> {
-        let file_name = path.file_name()?.to_str()?;
-        file_name
-            .strip_prefix("request_")?
-            .strip_suffix(".json")?
-            .parse()
-            .ok()
-    }
-
-    fn request_fixture_paths(case_dir: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
-        let mut paths: Vec<_> = std::fs::read_dir(case_dir)
-            .unwrap_or_else(|e| panic!("cannot read fixture dir {}: {e}", case_dir.display()))
-            .filter_map(|entry| {
-                let path = entry.unwrap().path();
-                request_fixture_number(&path).map(|n| (n, path))
-            })
-            .collect();
-        paths.sort_by_key(|(n, _)| *n);
-        paths
-    }
-
-    fn load_request_fixtures(case: &str, case_dir: &std::path::Path) -> Vec<LoadedRequestFixture> {
-        let paths = request_fixture_paths(case_dir);
-        assert!(!paths.is_empty(), "[{case}] missing request_1.json");
-        for (idx, (n, _)) in paths.iter().enumerate() {
-            assert_eq!(
-                *n,
-                idx + 1,
-                "[{case}] request_N.json files must be contiguous starting at request_1.json"
-            );
-        }
-
-        paths
-            .into_iter()
-            .map(|(number, path)| {
-                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-                let fixture: RequestFixture = serde_json::from_str(
-                    &std::fs::read_to_string(&path)
-                        .unwrap_or_else(|e| panic!("[{case}/{name}] reading fixture: {e}")),
-                )
-                .unwrap_or_else(|e| panic!("[{case}/{name}] parsing fixture: {e}"));
-                let request: CreateChatCompletionRequest =
-                    serde_json::from_value(fixture.request.clone())
-                        .unwrap_or_else(|e| panic!("[{case}/{name}] parsing request: {e}"));
-                assert!(
-                    request.stream != Some(true),
-                    "[{case}/{name}] streaming fixtures are not supported"
-                );
-                LoadedRequestFixture {
-                    number,
-                    name,
-                    fixture,
-                    request,
-                }
-            })
-            .collect()
-    }
-
     async fn start_fixture_server(
         state: AppState,
     ) -> (
@@ -841,33 +732,21 @@ mod tests {
 
     #[tokio::test]
     async fn tokenization_fixtures() {
-        let dir = fixtures_dir();
+        let dir = fixture_support::fixtures_dir();
         let mut failures: Vec<String> = Vec::new();
         let mut case_count = 0;
         let client = reqwest::Client::new();
 
-        for entry in std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("cannot read fixtures dir {}: {e}", dir.display()))
-        {
-            let case_dir = entry.unwrap().path();
-            if !case_dir.is_dir() {
-                continue;
-            }
-            let case = case_dir.file_name().unwrap().to_string_lossy().into_owned();
-            let settings = fixture_support::load_fixture_settings(&case_dir);
-            let turns = load_request_fixtures(&case, &case_dir);
-            let model = turns[0].request.model.clone();
-            let _cfg = fixture_support::model_config_for_model(&model)
-                .unwrap_or_else(|| panic!("no fixture model config for {model}"));
+        for fixture_case in fixture_support::load_fixture_cases(&dir, None) {
+            let model = fixture_case.model().to_string();
+            let case_dir = fixture_case.dir;
+            let case = fixture_case.name;
+            let settings = fixture_case.settings;
+            let turns = fixture_case.requests;
 
             for turn in &turns {
-                assert_eq!(
-                    turn.request.model, model,
-                    "[{case}/{}] all requests in a fixture case must use the same model",
-                    turn.name
-                );
-                let sglang_response = fixture_sglang_response(&case, &turn.name, &turn.fixture);
-                fixture_output_logprobs(&case, &turn.name, &sglang_response);
+                let sglang_response = fixture_support::parse_sglang_response(&turn.fixture);
+                fixture_support::output_logprobs_for_response(&sglang_response);
                 if settings.return_routed_experts {
                     assert!(
                         sglang_response
@@ -884,7 +763,7 @@ mod tests {
             let backend_calls = turns
                 .iter()
                 .map(|turn| {
-                    let sglang_response = fixture_sglang_response(&case, &turn.name, &turn.fixture);
+                    let sglang_response = fixture_support::parse_sglang_response(&turn.fixture);
                     ExpectedBackendCall {
                         label: format!("{case}/{}", turn.name),
                         input_tokens: turn.fixture.input_tokens.clone(),
@@ -898,7 +777,7 @@ mod tests {
                 load_model_with_options(&model, backend.clone(), settings.return_routed_experts);
 
             for turn in &turns {
-                let sglang_response = fixture_sglang_response(&case, &turn.name, &turn.fixture);
+                let sglang_response = fixture_support::parse_sglang_response(&turn.fixture);
                 let mut combined = turn.fixture.input_tokens.clone();
                 combined.extend_from_slice(&sglang_response.output_ids);
                 let decoded = state
@@ -921,8 +800,8 @@ mod tests {
                 turns
                     .iter()
                     .map(|turn| ResponseMetadata {
-                        id: format!("turnstile-fixture-{case}-{}", turn.number),
-                        created: FIXTURE_CREATED,
+                        id: fixture_support::response_id(&case, turn.number),
+                        created: fixture_support::FIXTURE_CREATED,
                     })
                     .collect::<VecDeque<_>>(),
             ));

@@ -1,4 +1,4 @@
-.PHONY: e2e e2e-rust e2e-python e2e-up e2e-down test-tokenization regenerate-tokenization-fixtures
+.PHONY: e2e e2e-rust e2e-python e2e-up e2e-down test-tokenization regenerate-tokenization-fixtures validate-tokenization-fixtures new-tokenization-fixture
 
 e2e:
 	./tests/e2e/run.sh
@@ -19,4 +19,11 @@ test-tokenization:
 	cd tests/tokenization && uv run --group test pytest
 
 regenerate-tokenization-fixtures:
-	cargo run -p turnstile-core --bin regenerate_tokenization_fixtures
+	cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- regenerate
+
+validate-tokenization-fixtures:
+	cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- validate
+
+new-tokenization-fixture:
+	test -n "$(CASE)" && test -n "$(FROM)"
+	cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- new --case "$(CASE)" --from "$(FROM)"

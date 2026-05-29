@@ -1,9 +1,11 @@
 use async_openai::types::chat::{
     ChatChoice, ChatChoiceStream, ChatCompletionMessageToolCall,
     ChatCompletionMessageToolCallChunk, ChatCompletionMessageToolCalls,
-    ChatCompletionResponseMessage, ChatCompletionStreamResponseDelta, CompletionUsage,
-    CreateChatCompletionRequest, CreateChatCompletionResponse, CreateChatCompletionStreamResponse,
-    FinishReason, FunctionCall, FunctionCallStream, FunctionType, Role, StopConfiguration,
+    ChatCompletionRequestMessage, ChatCompletionRequestUserMessage,
+    ChatCompletionRequestUserMessageContent, ChatCompletionResponseMessage,
+    ChatCompletionStreamResponseDelta, CompletionUsage, CreateChatCompletionRequest,
+    CreateChatCompletionResponse, CreateChatCompletionStreamResponse, FinishReason, FunctionCall,
+    FunctionCallStream, FunctionType, Role, StopConfiguration,
 };
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -18,7 +20,7 @@ use crate::conversation::{
     CompletedConversationTurn, ConversationMetadata, ConversationTarget, PendingConversationTurn,
 };
 use crate::error::AppError;
-use crate::normalized::{NormalizedChatMessage, NormalizedChatMessages, NormalizedRole};
+use crate::normalized::{NormalizedChatMessages, NormalizedRole};
 use crate::output::{ToolCallFormat, parse_tool_calls};
 use crate::routed_experts::RoutedExperts;
 use crate::sglang::{GenerateRequest, SamplingParams, SglangFinishReason};
@@ -182,6 +184,7 @@ struct BackendResult {
     weight_version: Option<String>,
     finish_reason_override: Option<FinishReason>,
     output_resumable: bool,
+    output_needs_assistant_close: bool,
     rendered_prompt: String,
     pending_turn: PendingConversationTurn,
 }
@@ -273,6 +276,33 @@ pub(crate) fn serialize_request_for_template(
     Ok((messages, tools_for_template(req)?))
 }
 
+fn render_chat_template(
+    state: &AppState,
+    messages: &NormalizedChatMessages,
+    tools: Option<&serde_json::Value>,
+    add_generation_prompt: bool,
+) -> Result<String, AppError> {
+    let messages = messages_for_template(messages, state.tool_call_format)?;
+    let tmpl = state
+        .chat_template
+        .get_template("chat")
+        .map_err(|e| AppError::Internal(format!("template error: {e}")))?;
+    tmpl.render(minijinja::context! {
+        messages => messages,
+        tools => tools,
+        add_generation_prompt => add_generation_prompt,
+    })
+    .map_err(|e| AppError::BadRequest(format!("template render error: {e}")))
+}
+
+fn tokenize_text(state: &AppState, text: &str, error_context: &str) -> Result<Vec<u32>, AppError> {
+    let encoding = state
+        .tokenizer
+        .encode(text, false)
+        .map_err(|e| AppError::Internal(format!("{error_context}: {e}")))?;
+    Ok(encoding.get_ids().to_vec())
+}
+
 // Renders the chat template with the given messages/tools and tokenizes the
 // result. Shared by call_backend and the fixture-based tokenization tests so
 // both exercise the same pipeline.
@@ -281,123 +311,124 @@ pub(crate) fn render_and_tokenize(
     messages: &NormalizedChatMessages,
     tools: Option<&serde_json::Value>,
 ) -> Result<(String, Vec<u32>), AppError> {
-    let messages = messages_for_template(messages, state.tool_call_format)?;
-    let tmpl = state
-        .chat_template
-        .get_template("chat")
-        .map_err(|e| AppError::Internal(format!("template error: {e}")))?;
-    let prompt = tmpl
-        .render(minijinja::context! {
-            messages => messages,
-            tools => tools,
-            add_generation_prompt => true,
-        })
-        .map_err(|e| AppError::BadRequest(format!("template render error: {e}")))?;
-
-    let encoding = state
-        .tokenizer
-        .encode(prompt.as_str(), false)
-        .map_err(|e| AppError::Internal(format!("tokenize error: {e}")))?;
-    let input_ids = encoding.get_ids().to_vec();
-
+    let prompt = render_chat_template(state, messages, tools, true)?;
+    let input_ids = tokenize_text(state, &prompt, "tokenize error")?;
     Ok((prompt, input_ids))
 }
 
-enum QwenSuffixMessage {
-    User { content: String },
-    Tool { content: String },
+const SUFFIX_ANCHOR_TEXT: &str = "turnstile suffix anchor 78b2b58c3b5940d7a41ef9d8b7f37b2c";
+
+fn fake_suffix_anchor_messages() -> Result<NormalizedChatMessages, AppError> {
+    NormalizedChatMessages::from_oai(vec![ChatCompletionRequestMessage::User(
+        ChatCompletionRequestUserMessage {
+            content: ChatCompletionRequestUserMessageContent::Text(SUFFIX_ANCHOR_TEXT.to_string()),
+            name: None,
+        },
+    )])
+    .map_err(|e| AppError::Internal(format!("fake suffix anchor normalization error: {e}")))
 }
 
-impl QwenSuffixMessage {
-    fn from_normalized(message: &NormalizedChatMessage) -> Option<Self> {
-        match message.role {
-            NormalizedRole::User => Some(Self::User {
-                content: message.content_text()?,
-            }),
-            NormalizedRole::Tool => Some(Self::Tool {
-                content: message.content_text()?,
-            }),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct QwenSuffixTurn {
-    role: &'static str,
-    content: String,
-    tool_responses: Vec<String>,
-}
-
-fn qwen_suffix_turns(messages: &NormalizedChatMessages) -> Option<Vec<QwenSuffixTurn>> {
-    let mut turns: Vec<QwenSuffixTurn> = Vec::new();
-
-    for message in messages.as_slice() {
-        match QwenSuffixMessage::from_normalized(message)? {
-            QwenSuffixMessage::User { content } => turns.push(QwenSuffixTurn {
-                role: "user",
-                content,
-                tool_responses: Vec::new(),
-            }),
-            QwenSuffixMessage::Tool { content } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| turn.role == "tool") {
-                    turn.tool_responses.push(content);
-                } else {
-                    turns.push(QwenSuffixTurn {
-                        role: "tool",
-                        content: String::new(),
-                        tool_responses: vec![content],
-                    });
-                }
-            }
-        }
-    }
-
-    Some(turns)
-}
-
-fn render_qwen_suffix_messages(
-    state: &AppState,
-    messages: &NormalizedChatMessages,
-) -> Result<Option<String>, AppError> {
-    let Some(turns) = qwen_suffix_turns(messages) else {
-        return Ok(None);
-    };
-    let tmpl = state
-        .chat_template
-        .get_template("qwen_suffix")
-        .map_err(|e| AppError::Internal(format!("template error: {e}")))?;
-    let mut prompt = tmpl
-        .render(minijinja::context! {
-            turns => turns,
-        })
-        .map_err(|e| AppError::BadRequest(format!("template render error: {e}")))?;
-    if !prompt.ends_with('\n') {
-        prompt.push('\n');
-    }
-    Ok(Some(prompt))
-}
-
-fn tokenize_suffix(
-    state: &AppState,
-    suffix_messages: &NormalizedChatMessages,
-) -> Result<Option<(String, Vec<u32>)>, AppError> {
-    let Some(suffix_prompt) = render_qwen_suffix_messages(state, suffix_messages)? else {
-        return Ok(None);
-    };
-
-    let encoding = state
-        .tokenizer
-        .encode(suffix_prompt.as_str(), false)
-        .map_err(|e| AppError::Internal(format!("tokenize suffix error: {e}")))?;
-    Ok(Some((suffix_prompt, encoding.get_ids().to_vec())))
-}
-
-fn suffix_starts_after_replayable_prefix(messages: &NormalizedChatMessages) -> bool {
-    messages
+fn suffix_starts_with_assistant(suffix_messages: &NormalizedChatMessages) -> bool {
+    suffix_messages
         .as_slice()
         .first()
-        .is_some_and(|message| matches!(message.role, NormalizedRole::User | NormalizedRole::Tool))
+        .is_some_and(|message| message.role == NormalizedRole::Assistant)
+}
+
+fn find_suffix_anchor_end(prompt: &str) -> Result<usize, AppError> {
+    let Some(anchor_start) = prompt.find(SUFFIX_ANCHOR_TEXT) else {
+        return Err(AppError::Internal(
+            "expected assistant suffix render did not contain fake suffix anchor text".into(),
+        ));
+    };
+    let anchor_end = anchor_start + SUFFIX_ANCHOR_TEXT.len();
+    if prompt[anchor_end..].contains(SUFFIX_ANCHOR_TEXT) {
+        return Err(AppError::Internal(
+            "expected assistant suffix render contained fake suffix anchor text more than once"
+                .into(),
+        ));
+    }
+    Ok(anchor_end)
+}
+
+fn longest_suffix_prefix_overlap(prefix: &str, suffix: &str, max_len: usize) -> usize {
+    let limit = prefix.len().min(suffix.len()).min(max_len);
+    (0..=limit)
+        .rev()
+        .find(|&len| {
+            prefix.is_char_boundary(prefix.len() - len)
+                && suffix.is_char_boundary(len)
+                && prefix.ends_with(&suffix[..len])
+        })
+        .unwrap_or(0)
+}
+
+fn render_expected_assistant_suffix_and_tokenize(
+    state: &AppState,
+    matched_prefix_prompt: &str,
+    matched_prefix_needs_assistant_close: bool,
+    suffix_messages: &NormalizedChatMessages,
+    tools: Option<&serde_json::Value>,
+) -> Result<(String, Vec<u32>), AppError> {
+    let base_messages = fake_suffix_anchor_messages()?;
+    let mut extended_messages = base_messages.as_slice().to_vec();
+    extended_messages.extend_from_slice(suffix_messages.as_slice());
+    let extended_messages = NormalizedChatMessages(extended_messages);
+
+    let base_prompt = render_chat_template(state, &base_messages, tools, false)?;
+    let anchor_tail = &base_prompt[find_suffix_anchor_end(&base_prompt)?..];
+    let extended_prompt = render_chat_template(state, &extended_messages, tools, true)?;
+    let candidate_suffix = &extended_prompt[find_suffix_anchor_end(&extended_prompt)?..];
+    if !candidate_suffix.starts_with(anchor_tail) {
+        return Err(AppError::Internal(
+            "expected assistant suffix render did not preserve fake anchor tail".into(),
+        ));
+    }
+
+    let overlap_len =
+        longest_suffix_prefix_overlap(matched_prefix_prompt, candidate_suffix, anchor_tail.len());
+    let suffix_prompt = if overlap_len > 0 {
+        candidate_suffix[overlap_len..].to_string()
+    } else if !suffix_starts_with_assistant(suffix_messages) {
+        // Non-length tool-call stops can already end at their rendered
+        // terminator; length stops are the case that must synthesize a close.
+        if matched_prefix_needs_assistant_close {
+            candidate_suffix.to_string()
+        } else {
+            candidate_suffix[anchor_tail.trim_end().len()..].to_string()
+        }
+    } else {
+        let after_anchor_tail = &candidate_suffix[anchor_tail.len()..];
+        let base_with_generation_prompt = render_chat_template(state, &base_messages, tools, true)?;
+        let generation_candidate =
+            &base_with_generation_prompt[find_suffix_anchor_end(&base_with_generation_prompt)?..];
+        if !generation_candidate.starts_with(anchor_tail) {
+            return Err(AppError::Internal(
+                "expected assistant suffix render did not preserve fake generation anchor tail"
+                    .into(),
+            ));
+        }
+        let assistant_prompt = &generation_candidate[anchor_tail.len()..];
+        if !after_anchor_tail.starts_with(assistant_prompt) {
+            return Err(AppError::Internal(
+                "expected assistant suffix render did not preserve assistant generation prompt"
+                    .into(),
+            ));
+        }
+        let assistant_overlap_len = longest_suffix_prefix_overlap(
+            matched_prefix_prompt,
+            after_anchor_tail,
+            assistant_prompt.len(),
+        );
+        if assistant_overlap_len == 0 {
+            return Err(AppError::Internal(
+                "expected assistant suffix render did not overlap matched prefix".into(),
+            ));
+        }
+        after_anchor_tail[assistant_overlap_len..].to_string()
+    };
+    let suffix_tokens = tokenize_text(state, &suffix_prompt, "tokenize suffix error")?;
+    Ok((suffix_prompt, suffix_tokens))
 }
 
 fn prepare_stateful_input(
@@ -445,39 +476,35 @@ fn prepare_stateful_input(
             return Ok((input_ids, rendered_prompt, pending_turn));
         }
 
-        if let Some((suffix_prompt, suffix_tokens)) = tokenize_suffix(state, &suffix_messages)? {
-            let mut input_ids = matched.tokens;
-            input_ids.extend_from_slice(&suffix_tokens);
-            let rendered_prompt = state
-                .tokenizer
-                .decode(&input_ids, false)
-                .unwrap_or_else(|_| suffix_prompt.clone());
-            let pending_turn = PendingConversationTurn {
-                target: ConversationTarget::Append(matched.id),
-                group_id: group_id.0.clone(),
-                model: req.model.clone(),
-                tools: match_tools.cloned(),
-                tool_call_format: state.tool_call_format,
-                all_input_messages,
-                input_messages: suffix_messages,
-                input_tokens: suffix_tokens,
-                full_input_tokens: input_ids.clone(),
-            };
-            return Ok((input_ids, rendered_prompt, pending_turn));
-        }
-
-        if suffix_starts_after_replayable_prefix(&suffix_messages) {
-            return Err(AppError::BadRequest(
-                "conversation prefix matched, but the unmatched suffix cannot be incrementally rendered"
-                    .to_string(),
-            ));
-        }
-
-        tracing::debug!(
-            group_id = %group_id.0,
-            model = %req.model,
-            "normalized message prefix is not replayable for the unmatched suffix; starting a new conversation"
-        );
+        let matched_prefix_prompt = state
+            .tokenizer
+            .decode(&matched.tokens, false)
+            .map_err(|e| AppError::Internal(format!("decode matched prefix error: {e}")))?;
+        let (suffix_prompt, suffix_tokens) = render_expected_assistant_suffix_and_tokenize(
+            state,
+            &matched_prefix_prompt,
+            matched.needs_assistant_close,
+            &suffix_messages,
+            template_tools,
+        )?;
+        let mut input_ids = matched.tokens;
+        input_ids.extend_from_slice(&suffix_tokens);
+        let rendered_prompt = state
+            .tokenizer
+            .decode(&input_ids, false)
+            .unwrap_or_else(|_| suffix_prompt.clone());
+        let pending_turn = PendingConversationTurn {
+            target: ConversationTarget::Append(matched.id),
+            group_id: group_id.0.clone(),
+            model: req.model.clone(),
+            tools: match_tools.cloned(),
+            tool_call_format: state.tool_call_format,
+            all_input_messages,
+            input_messages: suffix_messages,
+            input_tokens: suffix_tokens,
+            full_input_tokens: input_ids.clone(),
+        };
+        return Ok((input_ids, rendered_prompt, pending_turn));
     }
 
     let (prompt, input_ids) = render_and_tokenize(state, messages, template_tools)?;
@@ -582,7 +609,9 @@ async fn call_backend(
         .finish_reason
         .as_ref()
         .and_then(sglang_finish_reason_override);
-    let output_resumable = !matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
+    let output_resumable = true;
+    let output_needs_assistant_close =
+        matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
     let weight_version = gen_data.meta_info.weight_version.clone();
     let output_ids = gen_data.output_ids;
     let routed_experts = gen_data
@@ -622,6 +651,7 @@ async fn call_backend(
         weight_version,
         finish_reason_override,
         output_resumable,
+        output_needs_assistant_close,
         rendered_prompt,
         pending_turn,
     })
@@ -658,6 +688,7 @@ fn record_conversation_turn(
             routed_experts: result.routed_experts.clone(),
             weight_version: result.weight_version.clone(),
             output_resumable: result.output_resumable,
+            output_needs_assistant_close: result.output_needs_assistant_close,
             timestamp,
         }
     };

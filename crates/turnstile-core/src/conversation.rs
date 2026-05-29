@@ -207,6 +207,7 @@ pub(crate) struct ConversationNode {
     pub(crate) routed_experts: Option<RoutedExperts>,
     pub(crate) weight_version: Option<String>,
     pub(crate) resumable: bool,
+    pub(crate) needs_assistant_close: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,6 +223,7 @@ pub(crate) struct ConversationMatch {
     pub(crate) id: u64,
     pub(crate) prefix_len: usize,
     pub(crate) tokens: Vec<u32>,
+    pub(crate) needs_assistant_close: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +263,7 @@ pub(crate) struct CompletedConversationTurn {
     pub(crate) routed_experts: Option<RoutedExperts>,
     pub(crate) weight_version: Option<String>,
     pub(crate) output_resumable: bool,
+    pub(crate) output_needs_assistant_close: bool,
     pub(crate) timestamp: u64,
 }
 
@@ -319,6 +322,7 @@ impl ConversationStore {
                         id: node.id,
                         prefix_len,
                         tokens,
+                        needs_assistant_close: node.needs_assistant_close,
                     });
                 }
             }
@@ -347,6 +351,7 @@ impl ConversationStore {
             routed_experts,
             weight_version,
             output_resumable,
+            output_needs_assistant_close,
             timestamp,
         } = turn;
 
@@ -372,6 +377,7 @@ impl ConversationStore {
             routed_experts: None,
             weight_version: None,
             resumable: true,
+            needs_assistant_close: false,
         });
         conversation.push_node(ConversationNode {
             id: output_node_id,
@@ -385,6 +391,7 @@ impl ConversationStore {
             routed_experts,
             weight_version,
             resumable: output_resumable,
+            needs_assistant_close: output_needs_assistant_close,
         });
         self.conversations.push(conversation);
 
@@ -424,6 +431,7 @@ impl ConversationStore {
             routed_experts,
             weight_version,
             output_resumable,
+            output_needs_assistant_close,
             timestamp,
         } = turn;
 
@@ -443,6 +451,7 @@ impl ConversationStore {
                 routed_experts: previous_routed_experts,
                 weight_version: None,
                 resumable: true,
+                needs_assistant_close: false,
             });
             input_node_id
         };
@@ -463,6 +472,7 @@ impl ConversationStore {
             routed_experts,
             weight_version,
             resumable: output_resumable,
+            needs_assistant_close: output_needs_assistant_close,
         });
         true
     }
@@ -498,6 +508,7 @@ impl ConversationStore {
                 routed_experts: None,
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp,
             },
         )
@@ -526,6 +537,7 @@ impl ConversationStore {
                 routed_experts: None,
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp,
             },
         )
@@ -755,6 +767,7 @@ mod tests {
                 routed_experts: None,
                 weight_version: None,
                 output_resumable: false,
+                output_needs_assistant_close: false,
                 timestamp: 10,
             },
         );
@@ -923,6 +936,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 10,
             },
         );
@@ -938,6 +952,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2, 3]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 11,
             },
         ));
@@ -969,6 +984,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 10,
             },
         );
@@ -985,6 +1001,7 @@ mod tests {
                 routed_experts: Some(vec![9, 2, 3]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 11,
             },
         ));
@@ -1011,6 +1028,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 10,
             },
         );
@@ -1026,6 +1044,7 @@ mod tests {
                 routed_experts: None,
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 11,
             },
         ));

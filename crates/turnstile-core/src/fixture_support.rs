@@ -2,13 +2,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use async_openai::types::chat::{CreateChatCompletionRequest, StopConfiguration};
+use async_openai::types::chat::{CreateChatCompletionRequest, FinishReason, StopConfiguration};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{self, Backend};
 use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
 use crate::error::AppError;
-use crate::normalized::{NormalizedChatMessages, NormalizedRole};
 use crate::output::parse_tool_calls;
 use crate::routed_experts;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
@@ -221,19 +220,17 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
         let output_text = decode_tokens(&request.model, &response.output_ids, true)
             .unwrap_or_else(|e| panic!("fixture output should decode: {e}"));
         let mut parsed_output = parse_tool_calls(&output_text, state.tool_call_format, true);
-        if let Some(finish_reason) = response
+        let finish_reason_override = response
             .meta_info
             .finish_reason
             .as_ref()
-            .and_then(chat::sglang_finish_reason_override)
-        {
+            .and_then(chat::sglang_finish_reason_override);
+        if let Some(finish_reason) = finish_reason_override {
             parsed_output.finish_reason = finish_reason;
         }
-        let output_resumable = response
-            .meta_info
-            .finish_reason
-            .as_ref()
-            .is_none_or(|reason| !reason.is_length());
+        let output_resumable = true;
+        let output_needs_assistant_close =
+            matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
 
         let metadata = || ConversationMetadata {
             group_id: FIXTURE_GROUP_ID.to_string(),
@@ -254,6 +251,7 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
                 .map(decode_fixture_routed_experts),
             weight_version: response.meta_info.weight_version.clone(),
             output_resumable,
+            output_needs_assistant_close,
             timestamp: FIXTURE_CREATED as u64,
         };
 
@@ -267,16 +265,6 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
 
         if let Some(matched) = matched {
             let suffix_messages = messages.suffix_from(matched.prefix_len);
-            if !suffix_messages.is_empty()
-                && !fixture_suffix_starts_after_replayable_prefix(&suffix_messages)
-            {
-                conversations.start_conversation(
-                    metadata(),
-                    turn(messages.clone(), fixture.input_tokens.clone()),
-                );
-                continue;
-            }
-
             let suffix_tokens = if suffix_messages.is_empty() {
                 Vec::new()
             } else {
@@ -306,13 +294,6 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
 fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {
     routed_experts::decode_to_ids(routed_experts)
         .unwrap_or_else(|e| panic!("fixture routed_experts should decode as int32 ids: {e}"))
-}
-
-fn fixture_suffix_starts_after_replayable_prefix(messages: &NormalizedChatMessages) -> bool {
-    messages
-        .as_slice()
-        .first()
-        .is_some_and(|message| matches!(message.role, NormalizedRole::User | NormalizedRole::Tool))
 }
 
 pub fn training_json(_case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {

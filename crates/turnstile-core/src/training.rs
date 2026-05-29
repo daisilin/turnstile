@@ -445,6 +445,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 0,
             },
         );
@@ -473,6 +474,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 0,
             },
         );
@@ -487,6 +489,7 @@ mod tests {
                 routed_experts: Some(vec![1, 2, 3]),
                 weight_version: None,
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 1,
             },
         ));
@@ -515,6 +518,7 @@ mod tests {
                 routed_experts: None,
                 weight_version: Some("default".into()),
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 0,
             },
         );
@@ -529,6 +533,7 @@ mod tests {
                 routed_experts: None,
                 weight_version: Some("2".into()),
                 output_resumable: true,
+                output_needs_assistant_close: false,
                 timestamp: 1,
             },
         ));

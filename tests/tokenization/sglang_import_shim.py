@@ -116,29 +116,11 @@ def _install_import_only_runtime_stubs() -> None:
         "sglang.srt.entrypoints.openai.serving_base": {
             "OpenAIServingBase": object,
         },
-        "sglang.srt.entrypoints.openai.usage_processor": {
-            "UsageProcessor": object,
-        },
-        "sglang.srt.function_call.core_types": {"ToolCallItem": object},
-        "sglang.srt.function_call.function_call_parser": {
-            "FunctionCallParser": object,
-        },
-        "sglang.srt.function_call.json_array_parser": {
-            "JsonArrayParser": object,
-        },
         "sglang.srt.managers.io_struct": {"GenerateReqInput": object},
         "sglang.srt.parser.reasoning_parser": {"ReasoningParser": object},
     }
     unreachable_stubs = {
         "sglang.srt.entrypoints.openai.encoding_dsv32": ("encode_messages",),
-        "sglang.srt.entrypoints.openai.utils": (
-            "process_cached_tokens_details_from_ret",
-            "process_hidden_states_from_ret",
-            "process_routed_experts_from_ret",
-            "should_include_usage",
-            "to_openai_style_logprobs",
-        ),
-        "sglang.srt.function_call.utils": ("get_json_schema_constraint",),
         "sglang.srt.parser.conversation": ("generate_chat_conv",),
     }
 

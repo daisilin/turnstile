@@ -1,4 +1,4 @@
-.PHONY: e2e e2e-rust e2e-python e2e-up e2e-down test-tokenization regenerate-tokenization-fixtures validate-tokenization-fixtures new-tokenization-fixture
+.PHONY: e2e e2e-rust e2e-python e2e-up e2e-down test-tokenization check-python-licenses regenerate-tokenization-fixtures validate-tokenization-fixtures new-tokenization-fixture
 
 e2e:
 	./tests/e2e/run.sh
@@ -17,6 +17,9 @@ e2e-down:
 
 test-tokenization:
 	cd tests/tokenization && uv run --group test pytest
+
+check-python-licenses:
+	python scripts/check_python_licenses.py
 
 regenerate-tokenization-fixtures:
 	cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- regenerate

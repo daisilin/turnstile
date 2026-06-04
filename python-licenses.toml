@@ -1,0 +1,47 @@
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "0BSD",
+    "BSL-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "PSF-2.0",
+]
+
+[[licenses.exceptions]]
+name = "numpy"
+# numpy's metadata includes small bundled snippets under CC0-1.0.
+allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+name = "regex"
+# regex includes CNRI-Python in addition to Apache-2.0.
+allow = ["CNRI-Python"]
+
+[[projects]]
+name = "python-client"
+path = "python/pyproject.toml"
+resolver = "pyproject"
+extras = ["test"]
+include-build-system = true
+
+[[projects]]
+name = "python-bindings"
+path = "bindings/python/pyproject.toml"
+resolver = "pyproject"
+extras = ["test"]
+include-build-system = true
+
+[[projects]]
+name = "tokenization-tests"
+path = "tests/tokenization"
+resolver = "uv-export"
+groups = ["test"]
+locked = true

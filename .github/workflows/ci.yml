@@ -72,6 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
       - run: rustup toolchain install stable --profile default && rustup default stable
       - uses: actions/cache@v4
         with:
@@ -80,6 +84,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-deny-
       - run: which cargo-deny || cargo install cargo-deny --locked
       - run: cargo deny check licenses
+      - run: python scripts/check_python_licenses.py
 
   mypy:
     runs-on: ubuntu-latest

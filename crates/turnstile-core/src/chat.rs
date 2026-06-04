@@ -237,6 +237,8 @@ fn messages_for_template(
 }
 
 pub(crate) fn normalize_request_for_matching(
+    _state: &AppState,
+    _group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<(NormalizedChatMessages, Option<serde_json::Value>), AppError> {
     let messages = NormalizedChatMessages::from_oai(req.messages.clone())
@@ -272,7 +274,8 @@ pub(crate) fn serialize_request_for_template(
     req: &CreateChatCompletionRequest,
     _tool_call_format: ToolCallFormat,
 ) -> Result<(NormalizedChatMessages, Option<serde_json::Value>), AppError> {
-    let (messages, _) = normalize_request_for_matching(req)?;
+    let messages = NormalizedChatMessages::from_oai(req.messages.clone())
+        .map_err(|e| AppError::BadRequest(format!("message normalization error: {e}")))?;
     Ok((messages, tools_for_template(req)?))
 }
 
@@ -440,6 +443,11 @@ fn prepare_stateful_input(
     template_tools: Option<&serde_json::Value>,
 ) -> Result<(Vec<u32>, String, PendingConversationTurn), AppError> {
     let all_input_messages = messages.clone();
+    if all_input_messages.contains_images() {
+        return Err(AppError::BadRequest(
+            "request contains images but multimodal generation is not enabled yet".to_string(),
+        ));
+    }
     let matched = {
         let conversations = state
             .conversations
@@ -556,7 +564,7 @@ async fn call_backend(
     group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<BackendResult, AppError> {
-    let (messages, match_tools) = normalize_request_for_matching(req)?;
+    let (messages, match_tools) = normalize_request_for_matching(state, group_id, req)?;
     let template_tools = tools_for_template(req)?;
     let (input_ids, prompt, pending_turn) = prepare_stateful_input(
         state,

@@ -8,12 +8,13 @@ license = "Apache-2.0"
 async-openai = { version = "0.36", default-features = false, features = ["chat-completion-types"] }
 axum = "0.8"
 base64 = "0.22"
-hf-hub = "0.4"
+hf-hub = { version = "0.4", default-features = false, features = ["tokio", "rustls-tls"] }
 minijinja = { version = "2", features = ["json", "preserve_order"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokenizers = { version = "0.23", features = ["http"] }
+sha2 = "0.10"
+tokenizers = { version = "0.23", default-features = false, features = ["onig", "esaxx_fast", "http"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 tower-http = { version = "0.6", features = ["trace"] }
@@ -22,4 +23,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-reqwest = { version = "0.12", features = ["json", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }

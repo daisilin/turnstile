@@ -5,6 +5,7 @@ pub mod error;
 #[doc(hidden)]
 pub mod fixture_support;
 mod groups;
+mod image_store;
 mod normalized;
 mod output;
 mod routed_experts;
@@ -91,6 +92,7 @@ pub(crate) struct AppState {
     pub(crate) chat_template: Arc<minijinja::Environment<'static>>,
     pub(crate) groups: Arc<Mutex<groups::GroupStore>>,
     pub(crate) conversations: Arc<Mutex<conversation::ConversationStore>>,
+    pub(crate) image_store: Arc<image_store::ImageStore>,
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) return_routed_experts: bool,
@@ -172,6 +174,7 @@ fn load_model_with_options(
         chat_template: Arc::new(env),
         groups: Arc::new(Mutex::new(groups::GroupStore::default())),
         conversations: Arc::new(Mutex::new(conversation::ConversationStore::default())),
+        image_store: Arc::new(image_store::ImageStore::default()),
         backend,
         tool_call_format,
         return_routed_experts,

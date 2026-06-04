@@ -173,6 +173,7 @@ pub(crate) async fn delete_training_sequences(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .delete_group(&group_id.0);
+    state.image_store.release_group(&group_id.0);
     StatusCode::NO_CONTENT
 }
 

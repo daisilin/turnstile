@@ -422,7 +422,8 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
                 panic!("fixture request should match CreateChatCompletionRequest: {e}")
             });
         let state = load_model(&request.model, noop_backend());
-        let (messages, tools) = chat::normalize_request_for_matching(&request)
+        let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
+        let (messages, tools) = chat::normalize_request_for_matching(&state, &group_id, &request)
             .unwrap_or_else(|e| panic!("fixture request should normalize: {e}"));
         let response = parse_sglang_response(fixture);
         let output_logprobs = output_logprobs_for_response(&response);

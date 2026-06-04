@@ -113,5 +113,6 @@ impl ServerHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .delete_group(group_id);
+        self.state.image_store.release_group(group_id);
     }
 }

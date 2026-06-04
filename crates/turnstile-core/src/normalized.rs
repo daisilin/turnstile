@@ -9,6 +9,9 @@ use async_openai::types::chat::{
     CustomTool, FunctionCall,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
+
+use crate::image_store::{ImageRef, ImageStore};
 
 /// Model-independent chat messages used for conversation identity.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,6 +26,21 @@ impl NormalizedChatMessages {
         messages
             .into_iter()
             .map(NormalizedChatMessage::from_oai)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn from_oai_for_group(
+        messages: Vec<ChatCompletionRequestMessage>,
+        image_store: &Arc<ImageStore>,
+        group_id: &str,
+    ) -> Result<Self, String> {
+        messages
+            .into_iter()
+            .map(|message| {
+                NormalizedChatMessage::from_oai_for_group(message, image_store, group_id)
+            })
             .collect::<Result<Vec<_>, _>>()
             .map(Self)
     }
@@ -68,6 +86,28 @@ impl NormalizedChatMessages {
             [message] if message.role == NormalizedRole::Assistant => Some(message),
             _ => None,
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn image_refs(&self) -> Vec<ImageRef> {
+        let mut out = Vec::new();
+        for message in &self.0 {
+            for part in &message.content {
+                if let NormalizedContentPart::Image(image_ref) = part {
+                    out.push(*image_ref);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn contains_images(&self) -> bool {
+        self.0.iter().any(|message| {
+            message
+                .content
+                .iter()
+                .any(|part| matches!(part, NormalizedContentPart::Image(_)))
+        })
     }
 
     pub(crate) fn to_model_input_values(&self) -> Vec<Value> {
@@ -192,6 +232,27 @@ impl NormalizedChatMessage {
         }
     }
 
+    #[allow(deprecated)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn from_oai_for_group(
+        message: ChatCompletionRequestMessage,
+        image_store: &Arc<ImageStore>,
+        group_id: &str,
+    ) -> Result<Self, String> {
+        match message {
+            ChatCompletionRequestMessage::User(message) => Ok(Self {
+                role: NormalizedRole::User,
+                name: message.name,
+                content: normalize_user_content_for_group(message.content, image_store, group_id)?,
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                function_call: None,
+                refusal: None,
+            }),
+            other => Self::from_oai(other),
+        }
+    }
+
     pub(crate) fn content_text(&self) -> Option<String> {
         if self.content.is_empty() {
             return None;
@@ -201,6 +262,7 @@ impl NormalizedChatMessage {
                 .iter()
                 .map(|part| match part {
                     NormalizedContentPart::Text(text) => text.as_str(),
+                    NormalizedContentPart::Image(_) => "",
                 })
                 .collect::<String>(),
         )
@@ -293,6 +355,12 @@ impl NormalizedChatMessage {
                     NormalizedContentPart::Text(text) => {
                         json!({"type": "text", "text": text})
                     }
+                    NormalizedContentPart::Image(image_ref) => json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("turnstile:image_ref:{}", image_ref.to_hex()),
+                        },
+                    }),
                 })
                 .collect(),
         )
@@ -302,6 +370,7 @@ impl NormalizedChatMessage {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum NormalizedContentPart {
     Text(String),
+    Image(ImageRef),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -477,6 +546,69 @@ fn normalize_user_content(
     }
 }
 
+fn normalize_user_content_for_group(
+    content: ChatCompletionRequestUserMessageContent,
+    image_store: &Arc<ImageStore>,
+    group_id: &str,
+) -> Result<Vec<NormalizedContentPart>, String> {
+    match content {
+        ChatCompletionRequestUserMessageContent::Text(text) => Ok(text_content(text)),
+        ChatCompletionRequestUserMessageContent::Array(parts) => {
+            let mut normalized = Vec::new();
+            for part in parts {
+                match part {
+                    ChatCompletionRequestUserMessageContentPart::Text(text) => {
+                        push_text_part(&mut normalized, text.text)
+                    }
+                    ChatCompletionRequestUserMessageContentPart::ImageUrl(image) => {
+                        let bytes = decode_image_url(&image.image_url.url)?;
+                        normalized.push(NormalizedContentPart::Image(
+                            image_store.put_for_group(group_id, bytes),
+                        ));
+                    }
+                    ChatCompletionRequestUserMessageContentPart::InputAudio(_) => {
+                        return Err("input_audio content parts are not supported".to_string());
+                    }
+                    ChatCompletionRequestUserMessageContentPart::File(_) => {
+                        return Err("file content parts are not supported".to_string());
+                    }
+                }
+            }
+            Ok(normalized)
+        }
+    }
+}
+
+/// Pull base64-encoded bytes out of a `data:image/...;base64,...` data URL.
+/// Plain `http(s)://` URLs are rejected because Turnstile cannot fetch them
+/// during request handling.
+fn decode_image_url(url: &str) -> Result<Vec<u8>, String> {
+    let Some(stripped) = url.strip_prefix("data:") else {
+        return Err(format!(
+            "image_url must be a data:... URL with inline base64 bytes, got {}",
+            redacted_image_url(url)
+        ));
+    };
+    let Some((_mime_part, b64)) = stripped.split_once(";base64,") else {
+        return Err(format!(
+            "image data URL must use ;base64,<...> encoding, got {}",
+            redacted_image_url(url)
+        ));
+    };
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| format!("image base64 decode failed: {e}"))
+}
+
+fn redacted_image_url(url: &str) -> String {
+    if url.len() <= 64 {
+        url.to_string()
+    } else {
+        format!("{}... (len={})", &url[..64], url.len())
+    }
+}
+
 fn normalize_assistant_content(
     content: ChatCompletionRequestAssistantMessageContent,
 ) -> Result<Vec<NormalizedContentPart>, String> {
@@ -521,9 +653,20 @@ fn normalize_tool_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use crate::image_store::ImageStore;
 
     fn messages(messages: Vec<Value>) -> NormalizedChatMessages {
         NormalizedChatMessages::from(messages)
+    }
+
+    fn data_url(bytes: &[u8]) -> String {
+        use base64::Engine;
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        )
     }
 
     #[test]
@@ -549,6 +692,79 @@ mod tests {
         let flat = messages(vec![json!({"role": "user", "content": "hello"})]);
 
         assert_eq!(split, flat);
+    }
+
+    #[test]
+    fn user_image_parts_are_stored_as_image_refs() {
+        let image_store = Arc::new(ImageStore::default());
+        let normalized = NormalizedChatMessages::from_oai_for_group(
+            vec![
+                serde_json::from_value(json!({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "look"},
+                        {"type": "image_url", "image_url": {"url": data_url(b"img")}}
+                    ]
+                }))
+                .unwrap(),
+            ],
+            &image_store,
+            "group-a",
+        )
+        .unwrap();
+
+        let refs = normalized.image_refs();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(image_store.get(&refs[0]).as_deref(), Some(&b"img"[..]));
+    }
+
+    #[test]
+    fn duplicate_image_bytes_share_one_store_entry_but_preserve_occurrences() {
+        let image_store = Arc::new(ImageStore::default());
+        let normalized = NormalizedChatMessages::from_oai_for_group(
+            vec![
+                serde_json::from_value(json!({
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_url(b"same")}},
+                        {"type": "image_url", "image_url": {"url": data_url(b"same")}}
+                    ]
+                }))
+                .unwrap(),
+            ],
+            &image_store,
+            "group-a",
+        )
+        .unwrap();
+
+        let refs = normalized.image_refs();
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0], refs[1]);
+        assert_eq!(image_store.len(), 1);
+    }
+
+    #[test]
+    fn image_refs_are_released_by_group() {
+        let image_store = Arc::new(ImageStore::default());
+        let normalized = NormalizedChatMessages::from_oai_for_group(
+            vec![
+                serde_json::from_value(json!({
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": data_url(b"img")}}
+                    ]
+                }))
+                .unwrap(),
+            ],
+            &image_store,
+            "group-a",
+        )
+        .unwrap();
+
+        let image_ref = normalized.image_refs()[0];
+        assert!(image_store.get(&image_ref).is_some());
+        image_store.release_group("group-a");
+        assert!(image_store.get(&image_ref).is_none());
     }
 
     #[test]

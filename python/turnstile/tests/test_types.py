@@ -24,6 +24,8 @@ RUST_TO_PYTHON_TYPE = {
     "Vec<SegmentInfo>": "list[tuple[bool, int]]",
     "Vec<(usize, String)>": "list[tuple[int, str]]",
     "Option<String>": "str | None",
+    "Vec<TrainingImage>": "list[turnstile.types.TrainingImage]",
+    "Vec<TrainingProcessedImage>": "list[turnstile.types.TrainingProcessedImage]",
     "Vec<TrainingSequence>": "list[turnstile.types.TrainingSequence]",
 }
 
@@ -100,6 +102,44 @@ class TestTrainingSequence:
         assert seq.tokens == []
         assert seq.logprobs == []
         assert seq.segment_info == []
+
+    def test_multimodal_payloads(self):
+        seq = TrainingSequence(
+            tokens=[1, 2],
+            logprobs=[0.0, -0.1],
+            segment_info=[(False, 1), (True, 1)],
+            images=[
+                {
+                    "image_ref_hex": "a" * 64,
+                    "bytes": "iVBORw0KGgo=",
+                }
+            ],
+            processed_images=[
+                {
+                    "image_ref_hex": "a" * 64,
+                    "processor_family": "qwen_vl",
+                    "image_grid_thw": [1, 2, 3],
+                    "pixel_values_shape": [4, 5],
+                    "pixel_values_fp32": "AAAAAA==",
+                }
+            ],
+        )
+
+        assert [image.model_dump() for image in seq.images] == [
+            {
+                "image_ref_hex": "a" * 64,
+                "bytes": "iVBORw0KGgo=",
+            }
+        ]
+        assert [image.model_dump() for image in seq.processed_images] == [
+            {
+                "image_ref_hex": "a" * 64,
+                "processor_family": "qwen_vl",
+                "image_grid_thw": [1, 2, 3],
+                "pixel_values_shape": [4, 5],
+                "pixel_values_fp32": "AAAAAA==",
+            }
+        ]
 
 
 class TestTrainingSequencesResponse:

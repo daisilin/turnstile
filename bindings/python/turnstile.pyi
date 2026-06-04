@@ -1,5 +1,46 @@
 from __future__ import annotations
 
+class TrainingImage:
+    """One image referenced by a training sequence's input messages."""
+
+    @property
+    def image_ref_hex(self) -> str:
+        """sha256 hex digest of the raw bytes."""
+        ...
+
+    @property
+    def bytes(self) -> bytes:
+        """Raw encoded image bytes."""
+        ...
+
+class TrainingProcessedImage:
+    """Processed image data for one image occurrence."""
+
+    @property
+    def image_ref_hex(self) -> str:
+        """sha256 hex digest matching the corresponding raw image."""
+        ...
+
+    @property
+    def processor_family(self) -> str:
+        """Model-family-specific payload kind, for example ``"qwen_vl"``."""
+        ...
+
+    @property
+    def image_grid_thw(self) -> list[int]:
+        """``[T, H, W]`` Qwen-VL grid description."""
+        ...
+
+    @property
+    def pixel_values_shape(self) -> list[int]:
+        """Per-image pixel-values shape."""
+        ...
+
+    @property
+    def pixel_values_fp32(self) -> bytes:
+        """fp32 row-major bytes for ``pixel_values``."""
+        ...
+
 class TrainingSequence:
     """A contiguous training sequence spanning one or more conversation turns."""
 
@@ -28,6 +69,16 @@ class TrainingSequence:
         """Base64-encoded SGLang MoE routing payload, when R3 capture is enabled."""
         ...
 
+    @property
+    def images(self) -> list[TrainingImage]:
+        """Raw image occurrences in left-to-right prompt order."""
+        ...
+
+    @property
+    def processed_images(self) -> list[TrainingProcessedImage]:
+        """Processed image data in image-occurrence order."""
+        ...
+
 class Proxy:
     """An embedded turnstile proxy that captures LLM rollout data for RL training.
 
@@ -49,6 +100,7 @@ class Proxy:
         listen_addr: str | None = None,
         return_routed_experts: bool = False,
         sglang_group_cache_namespace: bool = False,
+        multimodal_training_payload: str = "raw_and_processed_image_data",
     ) -> None:
         """Create a new proxy instance. Loads the tokenizer but does not start serving.
 
@@ -61,6 +113,9 @@ class Proxy:
             return_routed_experts: Ask SGLang for MoE routing replay data.
             sglang_group_cache_namespace: Send the group ID as SGLang
                 ``extra_key`` to isolate the radix-cache namespace.
+            multimodal_training_payload: One of ``"raw_image_data_only"``,
+                ``"processed_image_data_only"``, or
+                ``"raw_and_processed_image_data"``.
         """
         ...
 

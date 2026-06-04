@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use crate::normalized::NormalizedChatMessages;
 use crate::output::ToolCallFormat;
+use crate::processor::ProcessedMultimodalData;
 use crate::routed_experts::{self, RoutedExperts};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -9,6 +10,7 @@ pub(crate) enum ConversationSegment {
     Input {
         messages: NormalizedChatMessages,
         tokens: Vec<u32>,
+        processed_multimodal_data: Vec<ProcessedMultimodalData>,
     },
     Output {
         messages: NormalizedChatMessages,
@@ -143,6 +145,19 @@ impl Conversation {
             .collect()
     }
 
+    fn processed_multimodal_data_for_path(&self, path: &[usize]) -> Vec<ProcessedMultimodalData> {
+        path.iter()
+            .flat_map(|index| match &self.nodes[*index].segment {
+                ConversationSegment::Input {
+                    processed_multimodal_data,
+                    ..
+                } => processed_multimodal_data.as_slice(),
+                ConversationSegment::Output { .. } => &[],
+            })
+            .cloned()
+            .collect()
+    }
+
     #[cfg(test)]
     fn messages_for_nodes(nodes: &[&ConversationNode]) -> NormalizedChatMessages {
         let messages = nodes
@@ -223,6 +238,7 @@ pub(crate) struct ConversationMatch {
     pub(crate) id: u64,
     pub(crate) prefix_len: usize,
     pub(crate) tokens: Vec<u32>,
+    pub(crate) processed_multimodal_data: Vec<ProcessedMultimodalData>,
     pub(crate) needs_assistant_close: bool,
 }
 
@@ -242,7 +258,9 @@ pub(crate) struct PendingConversationTurn {
     pub(crate) all_input_messages: NormalizedChatMessages,
     pub(crate) input_messages: NormalizedChatMessages,
     pub(crate) input_tokens: Vec<u32>,
+    pub(crate) input_processed_multimodal_data: Vec<ProcessedMultimodalData>,
     pub(crate) full_input_tokens: Vec<u32>,
+    pub(crate) full_input_processed_multimodal_data: Vec<ProcessedMultimodalData>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,6 +275,7 @@ pub(crate) struct ConversationMetadata {
 pub(crate) struct CompletedConversationTurn {
     pub(crate) input_messages: NormalizedChatMessages,
     pub(crate) input_tokens: Vec<u32>,
+    pub(crate) input_processed_multimodal_data: Vec<ProcessedMultimodalData>,
     pub(crate) output_messages: NormalizedChatMessages,
     pub(crate) output_tokens: Vec<u32>,
     pub(crate) logprobs: Vec<f64>,
@@ -314,6 +333,8 @@ impl ConversationStore {
                 }
 
                 let tokens = conversation.tokens_for_path(&path);
+                let processed_multimodal_data =
+                    conversation.processed_multimodal_data_for_path(&path);
                 if best
                     .as_ref()
                     .is_none_or(|matched| prefix_len > matched.prefix_len)
@@ -322,6 +343,7 @@ impl ConversationStore {
                         id: node.id,
                         prefix_len,
                         tokens,
+                        processed_multimodal_data,
                         needs_assistant_close: node.needs_assistant_close,
                     });
                 }
@@ -345,6 +367,7 @@ impl ConversationStore {
         let CompletedConversationTurn {
             input_messages,
             input_tokens,
+            input_processed_multimodal_data,
             output_messages,
             output_tokens,
             logprobs,
@@ -372,6 +395,7 @@ impl ConversationStore {
             segment: ConversationSegment::Input {
                 messages: input_messages,
                 tokens: input_tokens,
+                processed_multimodal_data: input_processed_multimodal_data,
             },
             children: Vec::new(),
             routed_experts: None,
@@ -425,6 +449,7 @@ impl ConversationStore {
         let CompletedConversationTurn {
             input_messages,
             input_tokens,
+            input_processed_multimodal_data,
             output_messages,
             output_tokens,
             logprobs,
@@ -446,6 +471,7 @@ impl ConversationStore {
                 segment: ConversationSegment::Input {
                     messages: input_messages,
                     tokens: input_tokens,
+                    processed_multimodal_data: input_processed_multimodal_data,
                 },
                 children: Vec::new(),
                 routed_experts: previous_routed_experts,
@@ -502,6 +528,7 @@ impl ConversationStore {
             CompletedConversationTurn {
                 input_messages: input_messages.into(),
                 input_tokens,
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: output_messages.into(),
                 output_tokens,
                 logprobs,
@@ -531,6 +558,7 @@ impl ConversationStore {
             CompletedConversationTurn {
                 input_messages: input_messages.into(),
                 input_tokens,
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: output_messages.into(),
                 output_tokens,
                 logprobs,
@@ -761,6 +789,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "hello")]),
                 input_tokens: vec![1, 2],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "partial")]),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
@@ -930,6 +959,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "hello")]),
                 input_tokens: vec![1],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "hi")]),
                 output_tokens: vec![2],
                 logprobs: vec![-0.2],
@@ -946,6 +976,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "again")]),
                 input_tokens: vec![3],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "done")]),
                 output_tokens: vec![4],
                 logprobs: vec![-0.4],
@@ -978,6 +1009,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "hello")]),
                 input_tokens: vec![1],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "hi")]),
                 output_tokens: vec![2],
                 logprobs: vec![-0.2],
@@ -995,6 +1027,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "again")]),
                 input_tokens: vec![3],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "done")]),
                 output_tokens: vec![4],
                 logprobs: vec![-0.4],
@@ -1022,6 +1055,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "hello")]),
                 input_tokens: vec![1],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "hi")]),
                 output_tokens: vec![2],
                 logprobs: vec![-0.2],
@@ -1038,6 +1072,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: messages(vec![msg("user", "again")]),
                 input_tokens: vec![3],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: messages(vec![msg("assistant", "done")]),
                 output_tokens: vec![4],
                 logprobs: vec![-0.4],

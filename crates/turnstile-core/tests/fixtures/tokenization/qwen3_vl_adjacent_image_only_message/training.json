@@ -312,6 +312,16 @@
           0,
           "default"
         ]
+      ],
+      "images": [
+        {
+          "image_ref_hex": "6ab9a1785b6346023152fc320b0c421cb505d1127244f83988bf77e7df87069e",
+          "bytes": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQEAAAjDsIF/z2ACvlRAU8nks369AwAAAAAAAAAAgMMWocYBP7wfsd0AAAAASUVORK5CYII="
+        },
+        {
+          "image_ref_hex": "3430544c377542d67c84f5351a482dc335f116a4af20439de73062649c9c7c13",
+          "bytes": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA07UVbbJ7AAAAAAAAAAAA8NcBosUBP3JAlsoAAAAASUVORK5CYII="
+        }
       ]
     }
   ]

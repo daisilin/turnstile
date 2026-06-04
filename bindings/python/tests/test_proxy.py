@@ -32,6 +32,22 @@ def install_fake_multimodal_processor(monkeypatch):
         def tolist(self):
             return [[1, 16, 16]]
 
+    class FakeNumpy:
+        def tobytes(self):
+            return bytes(256 * 4)
+
+    class FakePixelValues:
+        shape = (256, 1)
+
+        def to(self, _dtype):
+            return self
+
+        def contiguous(self):
+            return self
+
+        def numpy(self):
+            return FakeNumpy()
+
     class FakeImageProcessor:
         merge_size = 2
 
@@ -39,7 +55,7 @@ def install_fake_multimodal_processor(monkeypatch):
             assert args == ()
             assert kwargs["return_tensors"] == "pt"
             assert len(kwargs["images"]) == 1
-            return {"image_grid_thw": FakeGrid()}
+            return {"image_grid_thw": FakeGrid(), "pixel_values": FakePixelValues()}
 
     class FakeProcessor:
         image_processor = FakeImageProcessor()
@@ -54,6 +70,10 @@ def install_fake_multimodal_processor(monkeypatch):
     transformers_module = types.ModuleType("transformers")
     transformers_module.AutoProcessor = FakeAutoProcessor
     monkeypatch.setitem(sys.modules, "transformers", transformers_module)
+
+    torch_module = types.ModuleType("torch")
+    torch_module.float32 = object()
+    monkeypatch.setitem(sys.modules, "torch", torch_module)
 
 
 @pytest.fixture()
@@ -149,6 +169,17 @@ def test_sglang_group_cache_namespace_constructor_arg(mock_backend_url):
     p.stop()
 
 
+def test_multimodal_payload_constructor_arg(mock_backend_url):
+    p = turnstile.Proxy(
+        backend_url=mock_backend_url,
+        model=MODEL,
+        multimodal_training_payload="raw_image_data_only",
+    )
+    p.start()
+    assert p.addr is not None
+    p.stop()
+
+
 def test_context_manager_handles_image_chat_completion(mock_backend, monkeypatch):
     install_fake_multimodal_processor(monkeypatch)
 
@@ -183,3 +214,12 @@ def test_context_manager_handles_image_chat_completion(mock_backend, monkeypatch
     backend_request = mock_backend.generate_requests[0]
     assert backend_request["image_data"] == [TINY_RED_PNG_DATA_URL]
     assert backend_request["return_logprob"] is True
+
+
+def test_invalid_multimodal_payload_constructor_arg(mock_backend_url):
+    with pytest.raises(RuntimeError, match="unknown multimodal training payload mode"):
+        turnstile.Proxy(
+            backend_url=mock_backend_url,
+            model=MODEL,
+            multimodal_training_payload="processed_tensors",
+        )

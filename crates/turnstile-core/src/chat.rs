@@ -22,6 +22,7 @@ use crate::conversation::{
 use crate::error::AppError;
 use crate::normalized::{NormalizedChatMessages, NormalizedRole};
 use crate::output::{ToolCallFormat, parse_tool_calls};
+use crate::processor::ProcessedMultimodalData;
 use crate::routed_experts::RoutedExperts;
 use crate::sglang::{GenerateRequest, SamplingParams, SglangFinishReason};
 use crate::tool_calls::ParsedOutput;
@@ -328,7 +329,7 @@ pub(crate) fn render_and_tokenize(
     state: &AppState,
     messages: &NormalizedChatMessages,
     tools: Option<&serde_json::Value>,
-) -> Result<(String, Vec<u32>), AppError> {
+) -> Result<(String, Vec<u32>, Vec<ProcessedMultimodalData>), AppError> {
     let prompt = render_chat_template(state, messages, tools, true)?;
     let image_refs = messages.image_refs();
     if !image_refs.is_empty() {
@@ -339,10 +340,12 @@ pub(crate) fn render_and_tokenize(
             ));
         };
         let output = processor.process_images(&image_refs, &state.image_store)?;
-        return tokenize_multimodal_prompt(state, &prompt, &output.image_token_counts);
+        let (prompt, input_ids) =
+            tokenize_multimodal_prompt(state, &prompt, &output.image_token_counts)?;
+        return Ok((prompt, input_ids, output.processed_multimodal_data));
     }
     let input_ids = tokenize_text(state, &prompt, "tokenize error")?;
-    Ok((prompt, input_ids))
+    Ok((prompt, input_ids, Vec::new()))
 }
 
 fn expand_qwen_vl_image_placeholders(
@@ -555,7 +558,7 @@ fn render_expected_assistant_suffix_and_tokenize(
     matched_prefix_needs_assistant_close: bool,
     suffix_messages: &NormalizedChatMessages,
     tools: Option<&serde_json::Value>,
-) -> Result<(String, Vec<u32>), AppError> {
+) -> Result<(String, Vec<u32>, Vec<ProcessedMultimodalData>), AppError> {
     let base_messages = fake_suffix_anchor_messages()?;
     let mut extended_messages = base_messages.as_slice().to_vec();
     extended_messages.extend_from_slice(suffix_messages.as_slice());
@@ -622,11 +625,17 @@ fn render_expected_assistant_suffix_and_tokenize(
             ));
         };
         let output = processor.process_images(&image_refs, &state.image_store)?;
-        return tokenize_multimodal_prompt(state, &suffix_prompt, &output.image_token_counts);
+        let (suffix_prompt, suffix_tokens) =
+            tokenize_multimodal_prompt(state, &suffix_prompt, &output.image_token_counts)?;
+        return Ok((
+            suffix_prompt,
+            suffix_tokens,
+            output.processed_multimodal_data,
+        ));
     }
 
     let suffix_tokens = tokenize_text(state, &suffix_prompt, "tokenize suffix error")?;
-    Ok((suffix_prompt, suffix_tokens))
+    Ok((suffix_prompt, suffix_tokens, Vec::new()))
 }
 
 fn prepare_stateful_input(
@@ -669,7 +678,9 @@ fn prepare_stateful_input(
                 all_input_messages,
                 input_messages: suffix_messages,
                 input_tokens: Vec::new(),
+                input_processed_multimodal_data: Vec::new(),
                 full_input_tokens: input_ids.clone(),
+                full_input_processed_multimodal_data: matched.processed_multimodal_data,
             };
             return Ok((input_ids, rendered_prompt, pending_turn));
         }
@@ -678,15 +689,18 @@ fn prepare_stateful_input(
             .tokenizer
             .decode(&matched.tokens, false)
             .map_err(|e| AppError::Internal(format!("decode matched prefix error: {e}")))?;
-        let (suffix_prompt, suffix_tokens) = render_expected_assistant_suffix_and_tokenize(
-            state,
-            &matched_prefix_prompt,
-            matched.needs_assistant_close,
-            &suffix_messages,
-            template_tools,
-        )?;
+        let (suffix_prompt, suffix_tokens, suffix_processed_multimodal_data) =
+            render_expected_assistant_suffix_and_tokenize(
+                state,
+                &matched_prefix_prompt,
+                matched.needs_assistant_close,
+                &suffix_messages,
+                template_tools,
+            )?;
         let mut input_ids = matched.tokens;
         input_ids.extend_from_slice(&suffix_tokens);
+        let mut full_processed_multimodal_data = matched.processed_multimodal_data;
+        full_processed_multimodal_data.extend_from_slice(&suffix_processed_multimodal_data);
         let rendered_prompt = state
             .tokenizer
             .decode(&input_ids, false)
@@ -700,12 +714,15 @@ fn prepare_stateful_input(
             all_input_messages,
             input_messages: suffix_messages,
             input_tokens: suffix_tokens,
+            input_processed_multimodal_data: suffix_processed_multimodal_data,
             full_input_tokens: input_ids.clone(),
+            full_input_processed_multimodal_data: full_processed_multimodal_data,
         };
         return Ok((input_ids, rendered_prompt, pending_turn));
     }
 
-    let (prompt, input_ids) = render_and_tokenize(state, messages, template_tools)?;
+    let (prompt, input_ids, processed_multimodal_data) =
+        render_and_tokenize(state, messages, template_tools)?;
     let pending_turn = PendingConversationTurn {
         target: ConversationTarget::New,
         group_id: group_id.0.clone(),
@@ -715,7 +732,9 @@ fn prepare_stateful_input(
         all_input_messages: all_input_messages.clone(),
         input_messages: all_input_messages,
         input_tokens: input_ids.clone(),
+        input_processed_multimodal_data: processed_multimodal_data.clone(),
         full_input_tokens: input_ids.clone(),
+        full_input_processed_multimodal_data: processed_multimodal_data,
     };
 
     Ok((input_ids, prompt, pending_turn))
@@ -883,10 +902,13 @@ fn record_conversation_turn(
         tools: pending.tools.clone(),
         tool_call_format: pending.tool_call_format,
     };
-    let turn = |input_messages: NormalizedChatMessages, input_tokens: Vec<u32>| {
+    let turn = |input_messages: NormalizedChatMessages,
+                input_tokens: Vec<u32>,
+                input_processed_multimodal_data: Vec<ProcessedMultimodalData>| {
         CompletedConversationTurn {
             input_messages,
             input_tokens,
+            input_processed_multimodal_data,
             output_messages: output_messages.clone(),
             output_tokens: result.output_ids.clone(),
             logprobs: result.logprobs.clone(),
@@ -902,19 +924,28 @@ fn record_conversation_turn(
         ConversationTarget::New => {
             conversations.start_conversation(
                 metadata(),
-                turn(pending.input_messages.clone(), pending.input_tokens.clone()),
+                turn(
+                    pending.input_messages.clone(),
+                    pending.input_tokens.clone(),
+                    pending.input_processed_multimodal_data.clone(),
+                ),
             );
         }
         ConversationTarget::Append(id) => {
             if !conversations.append_turn(
                 id,
-                turn(pending.input_messages.clone(), pending.input_tokens.clone()),
+                turn(
+                    pending.input_messages.clone(),
+                    pending.input_tokens.clone(),
+                    pending.input_processed_multimodal_data.clone(),
+                ),
             ) {
                 conversations.start_conversation(
                     metadata(),
                     turn(
                         pending.all_input_messages.clone(),
                         pending.full_input_tokens.clone(),
+                        pending.full_input_processed_multimodal_data.clone(),
                     ),
                 );
             }

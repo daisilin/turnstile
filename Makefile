@@ -1,4 +1,4 @@
-.PHONY: e2e e2e-rust e2e-python e2e-up e2e-down test-tokenization check-python-licenses regenerate-tokenization-fixtures validate-tokenization-fixtures new-tokenization-fixture
+.PHONY: e2e e2e-rust e2e-python e2e-multimodal e2e-up e2e-down test-tokenization check-python-licenses regenerate-tokenization-fixtures validate-tokenization-fixtures new-tokenization-fixture
 
 e2e:
 	./tests/e2e/run.sh
@@ -8,6 +8,9 @@ e2e-rust:
 
 e2e-python:
 	./tests/e2e/run.sh --python
+
+e2e-multimodal:
+	./tests/e2e/run.sh --multimodal
 
 e2e-up:
 	./tests/e2e/run.sh --up

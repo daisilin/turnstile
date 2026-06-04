@@ -59,3 +59,47 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker compose -f tests/e2e/docker-compose.yml down
+
+  multimodal-e2e:
+    runs-on: [self-hosted, linux]
+    env:
+      COMPOSE_PROJECT_NAME: turnstile-e2e-multimodal-${{ github.run_id }}-${{ github.run_attempt }}
+      SGLANG_VLM_PORT: "30002"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Docker availability
+        run: docker version
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Python for PyO3
+        run: |
+          uv python install 3.12
+          uv venv .venv-multimodal-e2e --python 3.12
+          python_bin="$PWD/.venv-multimodal-e2e/bin/python"
+          python_lib_dir="$("$python_bin" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+          echo "PYO3_PYTHON=$python_bin" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$python_lib_dir${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "$GITHUB_ENV"
+      - name: Install multimodal processor dependencies
+        run: uv pip install --python "$PYO3_PYTHON" "torch==2.9.1" "torchvision==0.24.1" "transformers==4.57.1" "pillow>=10.0"
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup &>/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          else
+            rustup toolchain install stable --profile default && rustup default stable
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - run: ./tests/e2e/run.sh --multimodal
+      - name: Show sglang logs on failure
+        if: failure()
+        run: docker compose -f tests/e2e/docker-compose.yml logs --tail=100
+      - name: Cleanup
+        if: always()
+        run: docker compose -f tests/e2e/docker-compose.yml down

@@ -226,7 +226,7 @@ async fn regenerate(only_case: Option<String>) -> Result<(), String> {
         for turn in case.requests {
             regenerated.push(regenerate_turn(&client, &case.name, settings, turn).await?);
         }
-        write_training_fixture(&case.dir, &case.name, &regenerated);
+        write_training_fixture(&case.dir, &case.name, &regenerated, settings);
     }
     Ok(())
 }

@@ -49,6 +49,7 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
 #[serde(default, deny_unknown_fields)]
 pub struct FixtureSettings {
     pub return_routed_experts: bool,
+    pub multimodal_training_payload: training::MultimodalTrainingPayloadMode,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -276,8 +277,13 @@ pub fn write_decoded_fixture_text(
         .unwrap_or_else(|e| panic!("[{request_name}] writing {}: {e}", path.display()));
 }
 
-pub fn write_training_fixture(case_dir: &Path, case: &str, fixtures: &[RequestFixture]) {
-    let training = training_json(case, fixtures);
+pub fn write_training_fixture(
+    case_dir: &Path,
+    case: &str,
+    fixtures: &[RequestFixture],
+    settings: FixtureSettings,
+) {
+    let training = training_json(case, fixtures, settings);
     write_pretty_json(
         &case_dir.join("training.json"),
         &training,
@@ -313,7 +319,8 @@ pub fn render_prompt_and_tokens(
     let state = load_model(&req.model, noop_backend());
     let group_id = crate::GroupId("fixture".to_string());
     let (messages, tools) = chat::serialize_request_for_template(&state, &group_id, req)?;
-    chat::render_and_tokenize(&state, &messages, tools.as_ref())
+    let (prompt, input_tokens, _) = chat::render_and_tokenize(&state, &messages, tools.as_ref())?;
+    Ok((prompt, input_tokens))
 }
 
 pub fn decode_tokens(
@@ -465,17 +472,25 @@ pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
         .unwrap_or_else(|e| panic!("invalid fixture sglang_response logprobs: {e}"))
 }
 
-fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training::TrainingSequence> {
+fn training_sequences_for_fixtures(
+    fixtures: &[RequestFixture],
+    settings: FixtureSettings,
+) -> Vec<training::TrainingSequence> {
     const FIXTURE_GROUP_ID: &str = "fixture";
     let mut conversations = ConversationStore::default();
+    let model = fixtures
+        .first()
+        .and_then(|fixture| fixture.request.get("model"))
+        .and_then(|model| model.as_str())
+        .expect("fixture set should include at least one request with a model");
+    let state = load_model(model, noop_backend());
+    let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
 
     for fixture in fixtures {
         let request: CreateChatCompletionRequest = serde_json::from_value(fixture.request.clone())
             .unwrap_or_else(|e| {
                 panic!("fixture request should match CreateChatCompletionRequest: {e}")
             });
-        let state = load_model(&request.model, noop_backend());
-        let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
         let (messages, tools) = chat::normalize_request_for_matching(&state, &group_id, &request)
             .unwrap_or_else(|e| panic!("fixture request should normalize: {e}"));
         let response = parse_sglang_response(fixture);
@@ -504,6 +519,7 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
         let turn = |input_messages, input_tokens| CompletedConversationTurn {
             input_messages,
             input_tokens,
+            input_processed_multimodal_data: Vec::new(),
             output_messages: parsed_output.messages.clone(),
             output_tokens: response.output_ids.clone(),
             logprobs: output_logprobs.clone(),
@@ -551,7 +567,13 @@ fn training_sequences_for_fixtures(fixtures: &[RequestFixture]) -> Vec<training:
         }
     }
 
-    training::sequences_for_group(&conversations, FIXTURE_GROUP_ID)
+    training::sequences_for_group(
+        &conversations,
+        FIXTURE_GROUP_ID,
+        &state.image_store,
+        settings.multimodal_training_payload,
+    )
+    .unwrap_or_else(|e| panic!("fixture training sequences should build: {e}"))
 }
 
 fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {
@@ -559,7 +581,11 @@ fn decode_fixture_routed_experts(routed_experts: &str) -> Vec<i32> {
         .unwrap_or_else(|e| panic!("fixture routed_experts should decode as int32 ids: {e}"))
 }
 
-pub fn training_json(_case: &str, fixtures: &[RequestFixture]) -> serde_json::Value {
-    let sequences = training_sequences_for_fixtures(fixtures);
+pub fn training_json(
+    _case: &str,
+    fixtures: &[RequestFixture],
+    settings: FixtureSettings,
+) -> serde_json::Value {
+    let sequences = training_sequences_for_fixtures(fixtures, settings);
     serde_json::to_value(training::TrainingSequencesResponse { sequences }).unwrap()
 }

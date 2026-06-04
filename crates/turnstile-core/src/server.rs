@@ -3,14 +3,19 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use crate::{AppError, AppState, backend, groups, load_model_with_options, router, training};
+use crate::{
+    AppError, AppState, MultimodalTrainingPayloadMode, backend, groups, load_model_with_options,
+    router, training,
+};
 
+#[derive(Default)]
 pub struct ServerConfig {
     pub backend_url: String,
     pub model: String,
     pub listen_addr: String,
     pub return_routed_experts: bool,
     pub sglang_group_cache_namespace: bool,
+    pub multimodal_training_payload: MultimodalTrainingPayloadMode,
 }
 
 pub struct ServerHandle {
@@ -32,7 +37,9 @@ impl ServerHandle {
     }
 
     pub fn with_backend(config: ServerConfig, backend: Arc<dyn backend::Backend>) -> Self {
-        let state = load_model_with_options(&config.model, backend, config.return_routed_experts);
+        let mut state =
+            load_model_with_options(&config.model, backend, config.return_routed_experts);
+        state.multimodal_training_payload = config.multimodal_training_payload;
         Self {
             state,
             listen_addr: config.listen_addr,
@@ -90,13 +97,21 @@ impl ServerHandle {
         self.local_addr
     }
 
-    pub fn training_sequences(&self, group_id: &str) -> Vec<training::TrainingSequence> {
+    pub fn training_sequences(
+        &self,
+        group_id: &str,
+    ) -> Result<Vec<training::TrainingSequence>, AppError> {
         let conversations = self
             .state
             .conversations
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        training::sequences_for_group(&conversations, group_id)
+        training::sequences_for_group(
+            &conversations,
+            group_id,
+            &self.state.image_store,
+            self.state.multimodal_training_payload,
+        )
     }
 
     pub fn create_group(&self, max_trajectory_tokens: Option<u32>) -> Result<String, AppError> {

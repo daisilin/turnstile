@@ -52,5 +52,52 @@ services:
       sglang:
         condition: service_healthy
 
+  sglang-vlm:
+    image: lmsysorg/sglang:v0.5.10.post1-xeon
+    ports:
+      - "${SGLANG_VLM_PORT:-30001}:30000"
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    environment:
+      - PATH=/opt/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      - SGLANG_VLM_MODEL=${SGLANG_VLM_MODEL:-Qwen/Qwen3-VL-2B-Instruct}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        MODEL_CACHE_NAME="$$(echo "$$SGLANG_VLM_MODEL" | sed 's|/|--|g')"
+        MODEL_DIR="/root/.cache/huggingface/hub/models--$$MODEL_CACHE_NAME"
+        if [ -d "$$MODEL_DIR" ] && ! find "$$MODEL_DIR" -name '*.safetensors' -print -quit 2>/dev/null | grep -q .; then
+          echo "Clearing corrupt HF cache (metadata exists but no weight files)"
+          rm -rf "$$MODEL_DIR"
+        fi
+        # The v0.5.10.post1 Xeon image can abort during CPU warmup in the
+        # AMX packed-linear kernel on this e2e host. These HTTP tests exercise
+        # Turnstile behavior, not SGLang's AMX path, so force the ordinary CPU
+        # linear path for a stable local backend.
+        sed -i 's/return is_amx_tile_supported and is_intel_amx_backend_available/return False/' \
+          /opt/.venv/lib/python3.12/site-packages/sglang/srt/utils/common.py \
+          /opt/.venv/lib/python3.12/site-packages/sglang/multimodal_gen/runtime/utils/common.py
+        # Qwen3-VL-2B leaves only a few GB free after loading weights on CI.
+        # Use a high enough static fraction for SGLang's KV-capacity formula,
+        # then cap the tiny e2e server to avoid allocating an oversized pool.
+        exec python3 -m sglang.launch_server \
+          --model-path "$$SGLANG_VLM_MODEL" \
+          --host 0.0.0.0 \
+          --port 30000 \
+          --disable-overlap-schedule \
+          --mem-fraction-static 0.7 \
+          --max-total-tokens 4096 \
+          --max-running-requests 4
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:30000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+      start_period: 30s
+
 volumes:
   hf-cache:

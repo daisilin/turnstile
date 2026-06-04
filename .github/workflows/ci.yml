@@ -8,6 +8,8 @@ on:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5

@@ -19,6 +19,7 @@ pub mod training;
 use std::collections::VecDeque;
 use std::env;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::Path;
 use axum::extract::State;
@@ -40,6 +41,7 @@ pub use error::AppError;
 pub use groups::GroupMetadata;
 pub use server::{ServerConfig, ServerHandle};
 pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams, SglangFinishReason};
+pub use training::MultimodalTrainingPayloadMode;
 
 fn backend_url_from_env() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())
@@ -106,6 +108,7 @@ pub(crate) struct AppState {
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) return_routed_experts: bool,
+    pub(crate) multimodal_training_payload: training::MultimodalTrainingPayloadMode,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
     pub(crate) response_metadata: Option<Arc<Mutex<VecDeque<ResponseMetadata>>>>,
     pub(crate) max_model_len: u32,
@@ -115,14 +118,62 @@ fn is_local_path(model: &str) -> bool {
     model.starts_with('/')
 }
 
+const HF_RETRY_DELAYS: &[Duration] = &[
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+
+fn is_retryable_hf_error(error: &impl std::fmt::Display) -> bool {
+    let error = error.to_string();
+    error.contains("429") || error.contains("Too Many Requests")
+}
+
+fn retry_hf_delay(attempt: usize) {
+    let delay = HF_RETRY_DELAYS[attempt];
+    tracing::warn!(
+        attempt = attempt + 1,
+        delay_secs = delay.as_secs(),
+        "HF Hub request was rate limited; retrying"
+    );
+    std::thread::sleep(delay);
+}
+
+fn load_hf_tokenizer(model: &str) -> tokenizers::Tokenizer {
+    for attempt in 0..HF_RETRY_DELAYS.len() {
+        match tokenizers::Tokenizer::from_pretrained(model, None) {
+            Ok(tokenizer) => return tokenizer,
+            Err(error) if is_retryable_hf_error(&error) && attempt + 1 < HF_RETRY_DELAYS.len() => {
+                retry_hf_delay(attempt);
+            }
+            Err(error) => panic!("failed to load tokenizer: {error}"),
+        }
+    }
+    unreachable!("HF retry loop always returns or panics")
+}
+
+fn get_hf_model_file(model: &str, filename: &str) -> std::path::PathBuf {
+    let api = hf_hub::api::sync::Api::new().expect("failed to create HF Hub API");
+    let repo = api.model(model.to_string());
+    for attempt in 0..HF_RETRY_DELAYS.len() {
+        match repo.get(filename) {
+            Ok(path) => return path,
+            Err(error) if is_retryable_hf_error(&error) && attempt + 1 < HF_RETRY_DELAYS.len() => {
+                retry_hf_delay(attempt);
+            }
+            Err(error) => panic!("failed to download {filename}: {error}"),
+        }
+    }
+    unreachable!("HF retry loop always returns or panics")
+}
+
 fn load_chat_template(model: &str) -> String {
     let config_path = if is_local_path(model) {
         std::path::PathBuf::from(model).join("tokenizer_config.json")
     } else {
-        let api = hf_hub::api::sync::Api::new().expect("failed to create HF Hub API");
-        let repo = api.model(model.to_string());
-        repo.get("tokenizer_config.json")
-            .expect("failed to download tokenizer_config.json")
+        get_hf_model_file(model, "tokenizer_config.json")
     };
     let config_str =
         std::fs::read_to_string(&config_path).expect("failed to read tokenizer_config.json");
@@ -167,7 +218,7 @@ fn load_model_with_options(
             )
         })
     } else {
-        tokenizers::Tokenizer::from_pretrained(model, None).expect("failed to load tokenizer")
+        load_hf_tokenizer(model)
     };
 
     let template_str = load_chat_template(model);
@@ -191,6 +242,7 @@ fn load_model_with_options(
         backend,
         tool_call_format,
         return_routed_experts,
+        multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
         request_log_path: req_log_path,
         response_metadata: None,
         max_model_len: u32::MAX,
@@ -271,6 +323,7 @@ pub async fn serve() {
         listen_addr: listen_addr(),
         return_routed_experts: return_routed_experts_from_env(),
         sglang_group_cache_namespace: sglang_group_cache_namespace_from_env(),
+        multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;
@@ -289,6 +342,8 @@ async fn health() -> StatusCode {
 mod tests {
     use super::*;
     use async_openai::types::chat::CreateChatCompletionRequest;
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
 
     const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
 
@@ -300,9 +355,65 @@ mod tests {
         })
     }
 
+    #[derive(Clone)]
+    struct CachedModelComponents {
+        tokenizer: Arc<tokenizers::Tokenizer>,
+        chat_template: Arc<minijinja::Environment<'static>>,
+        processor: Option<Arc<processor::MultimodalProcessor>>,
+        tool_call_format: output::ToolCallFormat,
+    }
+
+    static MODEL_COMPONENTS: OnceLock<Mutex<HashMap<String, CachedModelComponents>>> =
+        OnceLock::new();
+
+    fn cached_model_components(model: &str) -> CachedModelComponents {
+        let cache = MODEL_COMPONENTS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(components) = cache.get(model) {
+            return components.clone();
+        }
+
+        let state = load_model(model, dummy_backend());
+        let components = CachedModelComponents {
+            tokenizer: state.tokenizer,
+            chat_template: state.chat_template,
+            processor: state.processor,
+            tool_call_format: state.tool_call_format,
+        };
+        cache.insert(model.to_string(), components.clone());
+        components
+    }
+
+    fn load_test_model_with_options(
+        model: &str,
+        backend: Arc<dyn backend::Backend>,
+        return_routed_experts: bool,
+    ) -> AppState {
+        let components = cached_model_components(model);
+        AppState {
+            tokenizer: components.tokenizer,
+            chat_template: components.chat_template,
+            groups: Arc::new(Mutex::new(groups::GroupStore::default())),
+            conversations: Arc::new(Mutex::new(conversation::ConversationStore::default())),
+            image_store: Arc::new(image_store::ImageStore::default()),
+            processor: components.processor,
+            backend,
+            tool_call_format: components.tool_call_format,
+            return_routed_experts,
+            multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
+            request_log_path: request_log_path(),
+            response_metadata: None,
+            max_model_len: u32::MAX,
+        }
+    }
+
+    fn load_test_model(model: &str) -> AppState {
+        load_test_model_with_options(model, dummy_backend(), false)
+    }
+
     #[test]
     fn load_tokenizer_and_template() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         state
             .chat_template
             .get_template("chat")
@@ -311,7 +422,7 @@ mod tests {
 
     #[test]
     fn render_chat_template() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         let messages = serde_json::json!([
             {"role": "system", "content": "You are a helpful assistant."},
             {"role": "user", "content": "Hello"}
@@ -331,7 +442,7 @@ mod tests {
 
     #[test]
     fn tokenize_roundtrip() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         let text = "Hello, world!";
         let encoding = state.tokenizer.encode(text, false).unwrap();
         let ids = encoding.get_ids();
@@ -477,7 +588,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_conversation() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         let mut messages = vec![
             serde_json::json!({"role": "user", "content": "What's the weather in SF?"}),
             serde_json::json!({
@@ -533,7 +644,7 @@ mod tests {
 
     #[test]
     fn render_tool_call_with_tools_context() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         let mut messages =
             vec![serde_json::json!({"role": "user", "content": "What's the weather?"})];
         chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
@@ -578,7 +689,7 @@ mod tests {
 
     #[test]
     fn tojson_uses_python_spacing() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         let tools = serde_json::json!([{
             "type": "function",
             "function": {
@@ -852,8 +963,12 @@ mod tests {
                 })
                 .collect();
             let backend = Arc::new(FixtureBackend::new(backend_calls));
-            let mut state =
-                load_model_with_options(&model, backend.clone(), settings.return_routed_experts);
+            let mut state = load_test_model_with_options(
+                &model,
+                backend.clone(),
+                settings.return_routed_experts,
+            );
+            state.multimodal_training_payload = settings.multimodal_training_payload;
             let case_has_images = turns
                 .iter()
                 .any(|turn| !fixture_support::image_data_for_chat(&turn.request).is_empty());
@@ -1013,8 +1128,39 @@ mod tests {
     }
 
     #[test]
+    fn multimodal_tokenization_fixtures_cover_all_payload_modes() {
+        let mut modes = Vec::new();
+        for fixture_case in
+            fixture_support::load_fixture_cases(&fixture_support::fixtures_dir(), None)
+        {
+            let has_images = fixture_case
+                .requests
+                .iter()
+                .any(|turn| !fixture_support::image_data_for_chat(&turn.request).is_empty());
+            if !has_images {
+                continue;
+            }
+
+            let mode = fixture_case.settings.multimodal_training_payload.as_str();
+            if !modes.contains(&mode) {
+                modes.push(mode);
+            }
+        }
+
+        modes.sort_unstable();
+        assert_eq!(
+            modes,
+            vec![
+                "processed_image_data_only",
+                "raw_and_processed_image_data",
+                "raw_image_data_only",
+            ],
+        );
+    }
+
+    #[test]
     fn render_parallel_tool_calls() {
-        let state = load_model(MODEL, dummy_backend());
+        let state = load_test_model(MODEL);
         let mut messages = vec![
             serde_json::json!({"role": "user", "content": "Weather in SF and NYC?"}),
             serde_json::json!({

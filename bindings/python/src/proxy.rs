@@ -1,10 +1,11 @@
 use std::net::SocketAddr;
+use std::str::FromStr;
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use turnstile_core::{ServerConfig, ServerHandle};
+use turnstile_core::{MultimodalTrainingPayloadMode, ServerConfig, ServerHandle};
 
-use crate::TrainingSequence;
+use crate::{TrainingImage, TrainingProcessedImage, TrainingSequence};
 
 #[pyclass]
 pub struct Proxy {
@@ -16,7 +17,7 @@ pub struct Proxy {
 #[pymethods]
 impl Proxy {
     #[new]
-    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false))]
+    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload="raw_and_processed_image_data"))]
     fn new(
         py: Python<'_>,
         backend_url: String,
@@ -24,6 +25,7 @@ impl Proxy {
         listen_addr: Option<String>,
         return_routed_experts: bool,
         sglang_group_cache_namespace: bool,
+        multimodal_training_payload: &str,
     ) -> PyResult<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -36,6 +38,10 @@ impl Proxy {
             listen_addr: listen_addr.unwrap_or_else(|| "127.0.0.1:0".to_string()),
             return_routed_experts,
             sglang_group_cache_namespace,
+            multimodal_training_payload: MultimodalTrainingPayloadMode::from_str(
+                multimodal_training_payload,
+            )
+            .map_err(PyRuntimeError::new_err)?,
         };
 
         let handle = py.allow_threads(|| ServerHandle::new(config));
@@ -72,23 +78,61 @@ impl Proxy {
         Ok(self.addr.map(|a| a.to_string()))
     }
 
-    fn get_training_sequences(&self, group_id: &str) -> PyResult<Vec<TrainingSequence>> {
+    fn get_training_sequences(
+        &self,
+        py: Python<'_>,
+        group_id: &str,
+    ) -> PyResult<Vec<TrainingSequence>> {
         let handle = self
             .handle
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("proxy already stopped"))?;
 
-        let seqs = handle.training_sequences(group_id);
-        Ok(seqs
-            .into_iter()
-            .map(|s| TrainingSequence {
-                tokens: s.tokens,
-                logprobs: s.logprobs,
-                segment_info: s.segment_info,
-                weight_versions: s.weight_versions,
-                routed_experts: s.routed_experts,
+        let seqs = handle
+            .training_sequences(group_id)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        seqs.into_iter()
+            .map(|s| {
+                let images = s
+                    .images
+                    .into_iter()
+                    .map(|image| {
+                        Py::new(
+                            py,
+                            TrainingImage {
+                                image_ref_hex: image.image_ref_hex,
+                                bytes: image.bytes,
+                            },
+                        )
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                let processed_images = s
+                    .processed_images
+                    .into_iter()
+                    .map(|image| {
+                        Py::new(
+                            py,
+                            TrainingProcessedImage {
+                                image_ref_hex: image.image_ref_hex,
+                                processor_family: image.processor_family,
+                                image_grid_thw: image.image_grid_thw,
+                                pixel_values_shape: image.pixel_values_shape,
+                                pixel_values_fp32: image.pixel_values_fp32,
+                            },
+                        )
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                Ok(TrainingSequence {
+                    tokens: s.tokens,
+                    logprobs: s.logprobs,
+                    segment_info: s.segment_info,
+                    weight_versions: s.weight_versions,
+                    routed_experts: s.routed_experts,
+                    images,
+                    processed_images,
+                })
             })
-            .collect())
+            .collect::<PyResult<Vec<_>>>()
     }
 
     #[pyo3(signature = (max_trajectory_tokens=None))]

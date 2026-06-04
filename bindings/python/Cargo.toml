@@ -9,7 +9,7 @@ name = "turnstile"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["extension-module"] }
+pyo3 = { version = "0.24" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # The Python package is already running inside a Python interpreter, so do not
 # inherit turnstile-core's default pyo3/auto-initialize embedding mode.

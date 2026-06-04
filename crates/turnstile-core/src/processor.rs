@@ -10,14 +10,35 @@ use std::sync::Arc;
 use pyo3::Python;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::image_store::{ImageRef, ImageStore};
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QwenVlProcessedImageData {
+    pub(crate) image_ref: ImageRef,
+    pub(crate) pixel_values_fp32: Vec<u8>,
+    pub(crate) pixel_values_shape: Vec<usize>,
+    pub(crate) image_grid_thw: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum ProcessedMultimodalPayload {
+    QwenVlImage(QwenVlProcessedImageData),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ProcessedMultimodalData {
+    pub(crate) payload: ProcessedMultimodalPayload,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ProcessorOutput {
     /// Number of `<|image_pad|>` tokens each prompt image placeholder expands to.
     pub(crate) image_token_counts: Vec<usize>,
+    /// One processed payload per image occurrence, in left-to-right prompt order.
+    pub(crate) processed_multimodal_data: Vec<ProcessedMultimodalData>,
 }
 
 /// Wrapper over a Python `transformers.AutoProcessor` instance.
@@ -148,6 +169,7 @@ impl MultimodalProcessor {
                 ))
             })?;
 
+            let pixel_values = processed.get_item("pixel_values")?;
             let image_grid_thw = processed.get_item("image_grid_thw")?;
             let grid_list: Vec<Vec<u32>> = image_grid_thw.call_method0("tolist")?.extract()?;
             if grid_list.len() != image_refs.len() {
@@ -158,8 +180,38 @@ impl MultimodalProcessor {
                 )));
             }
 
+            let pv_fp32 = pixel_values
+                .call_method1("to", (py.import("torch")?.getattr("float32")?,))?
+                .call_method0("contiguous")?;
+            let pv_shape: Vec<usize> = pv_fp32.getattr("shape")?.extract()?;
+            if pv_shape.is_empty() {
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                    "pixel_values shape must not be empty",
+                ));
+            }
+            let pv_numpy = pv_fp32.call_method0("numpy")?;
+            let pv_bytes_obj = pv_numpy.call_method0("tobytes")?;
+            let pv_bytes_full: &[u8] = pv_bytes_obj.extract()?;
+            let pv_bytes_full = pv_bytes_full.to_vec();
+
+            let total_patches: u32 = grid_list.iter().map(|g| g[0] * g[1] * g[2]).sum();
+            let elements_per_patch = pv_shape.iter().skip(1).copied().product::<usize>().max(1);
+            let bytes_per_patch = elements_per_patch * std::mem::size_of::<f32>();
+            let expected_total_bytes = total_patches as usize * bytes_per_patch;
+            if pv_bytes_full.len() != expected_total_bytes {
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+                    "pixel_values byte length {} != expected {} (total_patches={}, elements_per_patch={})",
+                    pv_bytes_full.len(),
+                    expected_total_bytes,
+                    total_patches,
+                    elements_per_patch,
+                )));
+            }
+
+            let mut cursor = 0usize;
             let mut image_token_counts = Vec::with_capacity(image_refs.len());
-            for grid in grid_list {
+            let mut processed_multimodal_data = Vec::with_capacity(image_refs.len());
+            for (image_ref, grid) in image_refs.iter().zip(grid_list) {
                 let patch_count = grid[0]
                     .checked_mul(grid[1])
                     .and_then(|v| v.checked_mul(grid[2]))
@@ -176,9 +228,29 @@ impl MultimodalProcessor {
                     )));
                 }
                 image_token_counts.push((patch_count / merge_area) as usize);
+
+                let bytes_this_image = patch_count as usize * bytes_per_patch;
+                let pixel_values_fp32 =
+                    pv_bytes_full[cursor..cursor + bytes_this_image].to_vec();
+                cursor += bytes_this_image;
+                let mut pixel_values_shape = vec![patch_count as usize];
+                pixel_values_shape.extend(pv_shape.iter().skip(1).copied());
+                processed_multimodal_data.push(ProcessedMultimodalData {
+                    payload: ProcessedMultimodalPayload::QwenVlImage(
+                        QwenVlProcessedImageData {
+                            image_ref: *image_ref,
+                            pixel_values_fp32,
+                            pixel_values_shape,
+                            image_grid_thw: grid,
+                        },
+                    ),
+                });
             }
 
-            Ok(ProcessorOutput { image_token_counts })
+            Ok(ProcessorOutput {
+                image_token_counts,
+                processed_multimodal_data,
+            })
         })
         .map_err(|e| AppError::Internal(format!("multimodal processor error: {e}")))
     }

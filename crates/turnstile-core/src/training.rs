@@ -1,9 +1,90 @@
+use std::str::FromStr;
+use std::sync::Arc;
+
 use axum::{Extension, Json, extract::State, http::StatusCode};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::conversation::{Conversation, ConversationNode, ConversationSegment, ConversationStore};
+use crate::error::AppError;
+use crate::image_store::{ImageRef, ImageStore};
+use crate::processor::{
+    ProcessedMultimodalData, ProcessedMultimodalPayload, QwenVlProcessedImageData,
+};
 use crate::routed_experts;
 use crate::{AppState, GroupId};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MultimodalTrainingPayloadMode {
+    RawImageDataOnly,
+    ProcessedImageDataOnly,
+    #[default]
+    RawAndProcessedImageData,
+}
+
+impl MultimodalTrainingPayloadMode {
+    pub fn include_raw_image_data(self) -> bool {
+        matches!(
+            self,
+            Self::RawImageDataOnly | Self::RawAndProcessedImageData
+        )
+    }
+
+    pub fn include_processed_image_data(self) -> bool {
+        matches!(
+            self,
+            Self::ProcessedImageDataOnly | Self::RawAndProcessedImageData
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RawImageDataOnly => "raw_image_data_only",
+            Self::ProcessedImageDataOnly => "processed_image_data_only",
+            Self::RawAndProcessedImageData => "raw_and_processed_image_data",
+        }
+    }
+}
+
+impl FromStr for MultimodalTrainingPayloadMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "raw_image_data_only" => Ok(Self::RawImageDataOnly),
+            "processed_image_data_only" => Ok(Self::ProcessedImageDataOnly),
+            "raw_and_processed_image_data" => Ok(Self::RawAndProcessedImageData),
+            _ => Err(format!(
+                "unknown multimodal training payload mode {value:?}; expected one of raw_image_data_only, processed_image_data_only, raw_and_processed_image_data"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TrainingImage {
+    pub image_ref_hex: String,
+    #[serde(serialize_with = "serialize_bytes_as_base64")]
+    pub bytes: Vec<u8>,
+}
+
+fn serialize_bytes_as_base64<S: serde::Serializer>(
+    bytes: &[u8],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use base64::Engine;
+    serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TrainingProcessedImage {
+    pub image_ref_hex: String,
+    pub processor_family: String,
+    pub image_grid_thw: Vec<u32>,
+    pub pixel_values_shape: Vec<usize>,
+    #[serde(serialize_with = "serialize_bytes_as_base64")]
+    pub pixel_values_fp32: Vec<u8>,
+}
 
 /// A contiguous training sequence spanning one stored conversation.
 #[derive(Debug, PartialEq, Serialize)]
@@ -15,6 +96,10 @@ pub struct TrainingSequence {
     pub weight_versions: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routed_experts: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<TrainingImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processed_images: Vec<TrainingProcessedImage>,
 }
 
 pub type SegmentInfo = (bool, usize);
@@ -26,7 +111,7 @@ pub struct TrainingSequencesResponse {
 
 #[cfg(test)]
 pub(crate) fn build_training_sequence(segments: &[ConversationSegment]) -> TrainingSequence {
-    build_training_sequence_with_metadata(segments, None, &[])
+    build_training_sequence_with_metadata(segments, None, &[], Vec::new(), Vec::new())
 }
 
 pub(crate) fn push_segment_info(segment_info: &mut Vec<SegmentInfo>, is_output: bool, len: usize) {
@@ -48,6 +133,8 @@ fn build_training_sequence_with_metadata(
     segments: &[ConversationSegment],
     routed_expert_ids: Option<&[i32]>,
     weight_versions: &[(usize, String)],
+    images: Vec<TrainingImage>,
+    processed_images: Vec<TrainingProcessedImage>,
 ) -> TrainingSequence {
     let token_len: usize = segments
         .iter()
@@ -93,10 +180,80 @@ fn build_training_sequence_with_metadata(
         segment_info,
         weight_versions: weight_versions.to_vec(),
         routed_experts: routed_expert_ids.map(routed_experts::encode),
+        images,
+        processed_images,
     }
 }
 
-fn build_training_sequence_for_path(path: &[&ConversationNode]) -> TrainingSequence {
+fn collect_image_refs_for_path(path: &[&ConversationNode]) -> Vec<ImageRef> {
+    let mut out = Vec::new();
+    for node in path {
+        let messages = match &node.segment {
+            ConversationSegment::Input { messages, .. } => messages,
+            ConversationSegment::Output { .. } => continue,
+        };
+        out.extend(messages.image_refs());
+    }
+    out
+}
+
+fn training_images_for_refs(
+    image_store: &ImageStore,
+    refs: &[ImageRef],
+) -> Result<Vec<TrainingImage>, AppError> {
+    let mut out = Vec::with_capacity(refs.len());
+    for image_ref in refs {
+        let Some(bytes) = image_store.get(image_ref) else {
+            return Err(AppError::Internal(format!(
+                "image_store missing bytes for ref {}",
+                image_ref.to_hex()
+            )));
+        };
+        out.push(TrainingImage {
+            image_ref_hex: image_ref.to_hex(),
+            bytes: bytes.to_vec(),
+        });
+    }
+    Ok(out)
+}
+
+fn qwen_vl_processed_image_to_training(p: QwenVlProcessedImageData) -> TrainingProcessedImage {
+    TrainingProcessedImage {
+        image_ref_hex: p.image_ref.to_hex(),
+        processor_family: "qwen_vl".to_string(),
+        image_grid_thw: p.image_grid_thw,
+        pixel_values_shape: p.pixel_values_shape,
+        pixel_values_fp32: p.pixel_values_fp32,
+    }
+}
+
+fn processed_image_to_training(p: ProcessedMultimodalData) -> TrainingProcessedImage {
+    match p.payload {
+        ProcessedMultimodalPayload::QwenVlImage(image) => {
+            qwen_vl_processed_image_to_training(image)
+        }
+    }
+}
+
+fn processed_images_for_path(path: &[&ConversationNode]) -> Vec<TrainingProcessedImage> {
+    path.iter()
+        .flat_map(|node| match &node.segment {
+            ConversationSegment::Input {
+                processed_multimodal_data,
+                ..
+            } => processed_multimodal_data.as_slice(),
+            ConversationSegment::Output { .. } => &[],
+        })
+        .cloned()
+        .map(processed_image_to_training)
+        .collect()
+}
+
+fn build_training_sequence_for_path(
+    path: &[&ConversationNode],
+    image_store: &Arc<ImageStore>,
+    multimodal_payload_mode: MultimodalTrainingPayloadMode,
+) -> Result<TrainingSequence, AppError> {
     let mut token_offset = 0;
     let mut last_input_start = 0;
     let mut weight_versions = Vec::new();
@@ -121,39 +278,75 @@ fn build_training_sequence_for_path(path: &[&ConversationNode]) -> TrainingSeque
         }
     }
 
+    let image_refs = collect_image_refs_for_path(path);
+    let images = if multimodal_payload_mode.include_raw_image_data() {
+        training_images_for_refs(image_store, &image_refs)?
+    } else {
+        Vec::new()
+    };
+    let processed_images = if multimodal_payload_mode.include_processed_image_data() {
+        processed_images_for_path(path)
+    } else {
+        Vec::new()
+    };
+
     let routed_expert_ids = path.last().and_then(|node| node.routed_experts.as_deref());
-    build_training_sequence_with_metadata(&segments, routed_expert_ids, &weight_versions)
+    Ok(build_training_sequence_with_metadata(
+        &segments,
+        routed_expert_ids,
+        &weight_versions,
+        images,
+        processed_images,
+    ))
 }
 
-fn build_training_sequence_for_conversation(conversation: &Conversation) -> Vec<TrainingSequence> {
+fn build_training_sequence_for_conversation(
+    conversation: &Conversation,
+    image_store: &Arc<ImageStore>,
+    multimodal_payload_mode: MultimodalTrainingPayloadMode,
+) -> Result<Vec<TrainingSequence>, AppError> {
     conversation
         .leaf_paths()
         .into_iter()
-        .map(|path| build_training_sequence_for_path(&path))
+        .map(|path| build_training_sequence_for_path(&path, image_store, multimodal_payload_mode))
         .collect()
 }
 
 pub(crate) fn sequences_for_group(
     conversations: &ConversationStore,
     group_id: &str,
-) -> Vec<TrainingSequence> {
-    conversations
+    image_store: &Arc<ImageStore>,
+    multimodal_payload_mode: MultimodalTrainingPayloadMode,
+) -> Result<Vec<TrainingSequence>, AppError> {
+    let mut out = Vec::new();
+    for conversation in conversations
         .conversations()
         .iter()
         .filter(|conversation| conversation.group_id == group_id)
-        .flat_map(build_training_sequence_for_conversation)
-        .collect()
+    {
+        out.extend(build_training_sequence_for_conversation(
+            conversation,
+            image_store,
+            multimodal_payload_mode,
+        )?);
+    }
+    Ok(out)
 }
 
 pub(crate) async fn training_sequences(
     State(state): State<AppState>,
     Extension(group_id): Extension<GroupId>,
-) -> Json<TrainingSequencesResponse> {
+) -> Result<Json<TrainingSequencesResponse>, AppError> {
     let conversations = state
         .conversations
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let sequences = sequences_for_group(&conversations, &group_id.0);
+    let sequences = sequences_for_group(
+        &conversations,
+        &group_id.0,
+        &state.image_store,
+        state.multimodal_training_payload,
+    )?;
 
     tracing::info!(
         group_id = %group_id.0,
@@ -161,7 +354,7 @@ pub(crate) async fn training_sequences(
         "training sequences retrieved"
     );
 
-    Json(TrainingSequencesResponse { sequences })
+    Ok(Json(TrainingSequencesResponse { sequences }))
 }
 
 pub(crate) async fn delete_training_sequences(
@@ -183,6 +376,71 @@ mod tests {
     use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
     use crate::normalized::NormalizedChatMessages;
     use crate::output::ToolCallFormat;
+    use crate::processor::{
+        ProcessedMultimodalData, ProcessedMultimodalPayload, QwenVlProcessedImageData,
+    };
+    use async_openai::types::chat::ChatCompletionRequestMessage;
+
+    fn sequences_for_group(store: &ConversationStore, group_id: &str) -> Vec<TrainingSequence> {
+        let image_store = Arc::new(ImageStore::default());
+        sequences_for_group_with_store_and_mode(
+            store,
+            group_id,
+            &image_store,
+            MultimodalTrainingPayloadMode::RawAndProcessedImageData,
+        )
+    }
+
+    fn sequences_for_group_with_store_and_mode(
+        store: &ConversationStore,
+        group_id: &str,
+        image_store: &Arc<ImageStore>,
+        mode: MultimodalTrainingPayloadMode,
+    ) -> Vec<TrainingSequence> {
+        super::sequences_for_group(store, group_id, image_store, mode)
+            .expect("test fixture: training sequences should build")
+    }
+
+    fn image_messages(image_store: &Arc<ImageStore>) -> (NormalizedChatMessages, ImageRef) {
+        let messages_json = serde_json::json!([
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "data:image/png;base64,c2FtZS1pbWFnZQ=="
+                        }
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": "data:image/png;base64,c2FtZS1pbWFnZQ=="
+                        }
+                    }
+                ]
+            }
+        ]);
+        let messages: Vec<ChatCompletionRequestMessage> =
+            serde_json::from_value(messages_json).unwrap();
+        let normalized =
+            NormalizedChatMessages::from_oai_for_group(messages, image_store, "g").unwrap();
+        let image_refs = normalized.image_refs();
+        assert_eq!(image_refs.len(), 2);
+        assert_eq!(image_refs[0], image_refs[1]);
+        (normalized, image_refs[0])
+    }
+
+    fn qwen_processed(image_ref: ImageRef, byte: u8) -> ProcessedMultimodalData {
+        ProcessedMultimodalData {
+            payload: ProcessedMultimodalPayload::QwenVlImage(QwenVlProcessedImageData {
+                image_ref,
+                pixel_values_fp32: vec![byte; 4],
+                pixel_values_shape: vec![1],
+                image_grid_thw: vec![1, 1, 1],
+            }),
+        }
+    }
 
     #[test]
     fn input_output_segments_flatten_into_one_token_list() {
@@ -192,6 +450,7 @@ mod tests {
                     serde_json::json!({"role": "user", "content": "hi"}),
                 ]),
                 tokens: vec![1, 2, 3],
+                processed_multimodal_data: Vec::new(),
             },
             ConversationSegment::Output {
                 messages: NormalizedChatMessages::from(vec![
@@ -212,6 +471,7 @@ mod tests {
             ConversationSegment::Input {
                 messages: NormalizedChatMessages::default(),
                 tokens: vec![1, 2],
+                processed_multimodal_data: Vec::new(),
             },
             ConversationSegment::Output {
                 messages: NormalizedChatMessages::default(),
@@ -221,6 +481,7 @@ mod tests {
             ConversationSegment::Input {
                 messages: NormalizedChatMessages::default(),
                 tokens: vec![4, 5],
+                processed_multimodal_data: Vec::new(),
             },
             ConversationSegment::Output {
                 messages: NormalizedChatMessages::default(),
@@ -252,6 +513,123 @@ mod tests {
         push_segment_info(&mut segment_info, true, 2);
         push_segment_info(&mut segment_info, false, 1);
         assert_eq!(segment_info, vec![(false, 5), (true, 3), (false, 1)]);
+    }
+
+    #[test]
+    fn multimodal_payload_mode_parses_expected_values() {
+        assert_eq!(
+            "raw_image_data_only".parse::<MultimodalTrainingPayloadMode>(),
+            Ok(MultimodalTrainingPayloadMode::RawImageDataOnly)
+        );
+        assert_eq!(
+            "processed_image_data_only".parse::<MultimodalTrainingPayloadMode>(),
+            Ok(MultimodalTrainingPayloadMode::ProcessedImageDataOnly)
+        );
+        assert_eq!(
+            "raw_and_processed_image_data".parse::<MultimodalTrainingPayloadMode>(),
+            Ok(MultimodalTrainingPayloadMode::RawAndProcessedImageData)
+        );
+        assert!(
+            "processed_tensors"
+                .parse::<MultimodalTrainingPayloadMode>()
+                .is_err(),
+            "old tensor terminology should not parse as a supported mode"
+        );
+    }
+
+    #[test]
+    fn multimodal_payload_mode_controls_occurrence_ordered_training_data() {
+        let image_store = Arc::new(ImageStore::default());
+        let (messages, image_ref) = image_messages(&image_store);
+
+        let mut store = ConversationStore::default();
+        store.start_conversation(
+            ConversationMetadata {
+                group_id: "g".into(),
+                model: "test".into(),
+                tools: None,
+                tool_call_format: ToolCallFormat::QwenToolCall,
+            },
+            CompletedConversationTurn {
+                input_messages: messages,
+                input_tokens: vec![1, 2],
+                input_processed_multimodal_data: vec![
+                    qwen_processed(image_ref, 7),
+                    qwen_processed(image_ref, 9),
+                ],
+                output_messages: NormalizedChatMessages::default(),
+                output_tokens: vec![3],
+                logprobs: vec![-0.3],
+                routed_experts: None,
+                weight_version: None,
+                output_resumable: true,
+                output_needs_assistant_close: false,
+                timestamp: 0,
+            },
+        );
+
+        let both = sequences_for_group_with_store_and_mode(
+            &store,
+            "g",
+            &image_store,
+            MultimodalTrainingPayloadMode::RawAndProcessedImageData,
+        );
+        assert_eq!(both.len(), 1);
+        assert_eq!(
+            both[0].images,
+            vec![
+                TrainingImage {
+                    image_ref_hex: image_ref.to_hex(),
+                    bytes: b"same-image".to_vec(),
+                },
+                TrainingImage {
+                    image_ref_hex: image_ref.to_hex(),
+                    bytes: b"same-image".to_vec(),
+                },
+            ],
+            "raw image data should preserve duplicate prompt occurrences"
+        );
+        assert_eq!(
+            both[0].processed_images,
+            vec![
+                TrainingProcessedImage {
+                    image_ref_hex: image_ref.to_hex(),
+                    processor_family: "qwen_vl".to_string(),
+                    image_grid_thw: vec![1, 1, 1],
+                    pixel_values_shape: vec![1],
+                    pixel_values_fp32: vec![7; 4],
+                },
+                TrainingProcessedImage {
+                    image_ref_hex: image_ref.to_hex(),
+                    processor_family: "qwen_vl".to_string(),
+                    image_grid_thw: vec![1, 1, 1],
+                    pixel_values_shape: vec![1],
+                    pixel_values_fp32: vec![9; 4],
+                },
+            ],
+            "processed image data should come from stored request-time data in occurrence order"
+        );
+
+        let raw_only = sequences_for_group_with_store_and_mode(
+            &store,
+            "g",
+            &image_store,
+            MultimodalTrainingPayloadMode::RawImageDataOnly,
+        );
+        assert_eq!(raw_only[0].images, both[0].images);
+        assert_eq!(
+            raw_only[0].processed_images,
+            Vec::<TrainingProcessedImage>::new()
+        );
+
+        let processed_only = sequences_for_group_with_store_and_mode(
+            &store,
+            "g",
+            &image_store,
+            MultimodalTrainingPayloadMode::ProcessedImageDataOnly,
+        );
+        assert_eq!(processed_only[0].images, Vec::<TrainingImage>::new());
+        assert_eq!(processed_only[0].processed_images, both[0].processed_images);
     }
 
     #[test]
@@ -440,6 +818,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![1, 2],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
@@ -469,6 +848,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![1, 2],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
@@ -484,6 +864,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![4],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![5],
                 logprobs: vec![-0.5],
@@ -513,6 +894,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![1, 2],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![3],
                 logprobs: vec![-0.3],
@@ -528,6 +910,7 @@ mod tests {
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
                 input_tokens: vec![4, 5],
+                input_processed_multimodal_data: Vec::new(),
                 output_messages: NormalizedChatMessages::default(),
                 output_tokens: vec![6],
                 logprobs: vec![-0.6],

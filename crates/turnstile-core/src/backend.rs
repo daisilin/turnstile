@@ -4,6 +4,11 @@ use std::pin::Pin;
 use crate::error::AppError;
 use crate::sglang::{GenerateRequest, GenerateResponse, ModelsResponse, WorkersResponse};
 
+// SGLang Model Gateway honors this for worker affinity only when routing through
+// the router with router policy/mode set to `consistent_hashing`. Direct
+// requests to a single SGLang worker ignore the header.
+const SMG_ROUTING_KEY_HEADER: &str = "x-smg-routing-key";
+
 tokio::task_local! {
     static BACKEND_REQUEST_RID: String;
 }
@@ -12,6 +17,7 @@ pub trait Backend: Send + Sync {
     fn generate<'a>(
         &'a self,
         req: &'a GenerateRequest,
+        routing_key: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>>;
 
     fn abort_request<'a>(&'a self, rid: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
@@ -26,6 +32,7 @@ pub trait Backend: Send + Sync {
 pub struct SglangBackend {
     pub(crate) client: reqwest::Client,
     pub(crate) url: String,
+    pub(crate) group_cache_namespace: bool,
 }
 
 pub async fn query_max_model_len(
@@ -116,15 +123,24 @@ fn backend_error_body(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|_| serde_json::Value::String(body.to_string()))
 }
 
-fn generate_request_body(req: &GenerateRequest) -> Result<serde_json::Value, AppError> {
+fn generate_request_body(
+    req: &GenerateRequest,
+    cache_namespace: Option<&str>,
+) -> Result<serde_json::Value, AppError> {
     let mut body = serde_json::to_value(req)
         .map_err(|e| AppError::Internal(format!("backend request serialization failed: {e}")))?;
+    let Some(object) = body.as_object_mut() else {
+        return Err(AppError::Internal(
+            "backend request serialization produced a non-object".to_string(),
+        ));
+    };
+    if let Some(cache_namespace) = cache_namespace {
+        object.insert(
+            "extra_key".to_string(),
+            serde_json::Value::String(cache_namespace.to_string()),
+        );
+    }
     if let Ok(rid) = BACKEND_REQUEST_RID.try_with(Clone::clone) {
-        let Some(object) = body.as_object_mut() else {
-            return Err(AppError::Internal(
-                "backend request serialization produced a non-object".to_string(),
-            ));
-        };
         object.insert("rid".to_string(), serde_json::Value::String(rid));
     }
     Ok(body)
@@ -134,12 +150,15 @@ impl Backend for SglangBackend {
     fn generate<'a>(
         &'a self,
         req: &'a GenerateRequest,
+        routing_key: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async move {
-            let body = generate_request_body(req)?;
+            let cache_namespace = self.group_cache_namespace.then_some(routing_key);
+            let body = generate_request_body(req, cache_namespace)?;
             let resp = self
                 .client
                 .post(format!("{}/generate", self.url))
+                .header(SMG_ROUTING_KEY_HEADER, routing_key)
                 .json(&body)
                 .send()
                 .await
@@ -460,6 +479,7 @@ mod tests {
         let backend = SglangBackend {
             client: reqwest::Client::new(),
             url: format!("http://{addr}"),
+            group_cache_namespace: false,
         };
         let req = GenerateRequest {
             input_ids: vec![1, 2, 3],
@@ -475,7 +495,7 @@ mod tests {
             return_routed_experts: false,
         };
 
-        let result = backend.generate(&req).await;
+        let result = backend.generate(&req, "group-1").await;
         server.abort();
 
         let Err(AppError::BadRequestWithBackendError {
@@ -493,5 +513,83 @@ mod tests {
                 .contains("32768 tokens"),
             "sglang error body should be preserved: {message}"
         );
+    }
+
+    async fn observe_generate_request(group_cache_namespace: bool) -> (String, serde_json::Value) {
+        async fn generate(
+            axum::extract::State(observed): axum::extract::State<
+                std::sync::Arc<std::sync::Mutex<Option<(String, serde_json::Value)>>>,
+            >,
+            headers: axum::http::HeaderMap,
+            axum::Json(body): axum::Json<serde_json::Value>,
+        ) -> axum::Json<serde_json::Value> {
+            let routing_key = headers
+                .get(SMG_ROUTING_KEY_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            *observed.lock().unwrap() = Some((routing_key, body));
+            axum::Json(serde_json::json!({
+                "text": "",
+                "output_ids": [],
+                "meta_info": {
+                    "input_token_logprobs": [],
+                    "output_token_logprobs": [],
+                    "prompt_tokens": 3,
+                    "completion_tokens": 0,
+                    "finish_reason": null,
+                    "weight_version": null,
+                    "routed_experts": null
+                }
+            }))
+        }
+
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let app = axum::Router::new()
+            .route("/generate", axum::routing::post(generate))
+            .with_state(std::sync::Arc::clone(&observed));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let backend = SglangBackend {
+            client: reqwest::Client::new(),
+            url: format!("http://{addr}"),
+            group_cache_namespace,
+        };
+        let req = GenerateRequest {
+            input_ids: vec![1, 2, 3],
+            sampling_params: crate::sglang::SamplingParams {
+                max_new_tokens: 1,
+                temperature: None,
+                top_p: None,
+                stop: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            },
+            return_logprob: true,
+            return_routed_experts: false,
+        };
+
+        backend.generate(&req, "group-123").await.unwrap();
+        server.abort();
+
+        observed.lock().unwrap().clone().unwrap()
+    }
+
+    #[tokio::test]
+    async fn sglang_generate_sends_routing_key_header_without_cache_namespace_by_default() {
+        let observed = observe_generate_request(false).await;
+        assert_eq!(observed.0.as_str(), "group-123");
+        assert!(observed.1.get("extra_key").is_none());
+    }
+
+    #[tokio::test]
+    async fn sglang_generate_can_send_group_cache_namespace_as_extra_key() {
+        let observed = observe_generate_request(true).await;
+        assert_eq!(observed.0.as_str(), "group-123");
+        assert_eq!(observed.1["extra_key"], "group-123");
     }
 }

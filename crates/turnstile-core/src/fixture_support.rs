@@ -78,6 +78,7 @@ impl Backend for NoopBackend {
     fn generate<'a>(
         &'a self,
         _req: &'a GenerateRequest,
+        _routing_key: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async {
             Err(AppError::Internal(

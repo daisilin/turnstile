@@ -87,6 +87,7 @@ impl Backend for MockBackend {
     fn generate<'a>(
         &'a self,
         req: &'a GenerateRequest,
+        _routing_key: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>> {
         Box::pin(async move {
             self.requests.lock().unwrap().push(req.input_ids.clone());
@@ -218,6 +219,7 @@ async fn start_server_with_routing(
         model: MODEL.to_string(),
         listen_addr: "127.0.0.1:0".to_string(),
         return_routed_experts,
+        sglang_group_cache_namespace: false,
     };
     let mut handle = ServerHandle::with_backend(config, backend);
     let addr = handle.start().await;
@@ -312,6 +314,7 @@ async fn client_disconnect_aborts_inflight_backend_request() {
         model: MODEL.to_string(),
         listen_addr: "127.0.0.1:0".to_string(),
         return_routed_experts: false,
+        sglang_group_cache_namespace: false,
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;

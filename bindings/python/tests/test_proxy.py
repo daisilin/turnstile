@@ -87,3 +87,14 @@ def test_return_routed_experts_constructor_arg(mock_backend_url):
     p.start()
     assert p.addr is not None
     p.stop()
+
+
+def test_sglang_group_cache_namespace_constructor_arg(mock_backend_url):
+    p = turnstile.Proxy(
+        backend_url=mock_backend_url,
+        model=MODEL,
+        sglang_group_cache_namespace=True,
+    )
+    p.start()
+    assert p.addr is not None
+    p.stop()

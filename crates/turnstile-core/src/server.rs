@@ -10,6 +10,7 @@ pub struct ServerConfig {
     pub model: String,
     pub listen_addr: String,
     pub return_routed_experts: bool,
+    pub sglang_group_cache_namespace: bool,
 }
 
 pub struct ServerHandle {
@@ -25,6 +26,7 @@ impl ServerHandle {
         let backend = Arc::new(backend::SglangBackend {
             client: reqwest::Client::new(),
             url: config.backend_url.clone(),
+            group_cache_namespace: config.sglang_group_cache_namespace,
         });
         Self::with_backend(config, backend)
     }

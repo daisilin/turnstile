@@ -604,8 +604,11 @@ async fn call_backend(
 
     let mut abort_on_drop =
         BackendAbortOnDrop::new(Arc::clone(&state.backend), backend_rid.clone());
-    let gen_result =
-        crate::backend::with_request_rid(backend_rid, state.backend.generate(&gen_req)).await;
+    let gen_result = crate::backend::with_request_rid(
+        backend_rid,
+        state.backend.generate(&gen_req, &group_id.0),
+    )
+    .await;
     abort_on_drop.disarm();
     let gen_data = gen_result?;
 

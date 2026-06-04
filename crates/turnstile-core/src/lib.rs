@@ -58,13 +58,21 @@ fn request_log_path() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-fn return_routed_experts_from_env() -> bool {
-    env::var("TURNSTILE_RETURN_ROUTED_EXPERTS").is_ok_and(|value| {
+fn env_flag(name: &str) -> bool {
+    env::var(name).is_ok_and(|value| {
         matches!(
             value.to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
         )
     })
+}
+
+fn return_routed_experts_from_env() -> bool {
+    env_flag("TURNSTILE_RETURN_ROUTED_EXPERTS")
+}
+
+fn sglang_group_cache_namespace_from_env() -> bool {
+    env_flag("TURNSTILE_SGLANG_GROUP_CACHE_NAMESPACE")
 }
 
 #[derive(Clone, Debug)]
@@ -257,6 +265,7 @@ pub async fn serve() {
         model: model_name(),
         listen_addr: listen_addr(),
         return_routed_experts: return_routed_experts_from_env(),
+        sglang_group_cache_namespace: sglang_group_cache_namespace_from_env(),
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;
@@ -282,6 +291,7 @@ mod tests {
         Arc::new(backend::SglangBackend {
             client: reqwest::Client::new(),
             url: "http://localhost:30000".to_string(),
+            group_cache_namespace: false,
         })
     }
 
@@ -628,6 +638,7 @@ mod tests {
         fn generate<'a>(
             &'a self,
             req: &'a GenerateRequest,
+            _routing_key: &'a str,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<GenerateResponse, AppError>> + Send + 'a>,
         > {

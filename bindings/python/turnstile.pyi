@@ -48,6 +48,7 @@ class Proxy:
         model: str,
         listen_addr: str | None = None,
         return_routed_experts: bool = False,
+        sglang_group_cache_namespace: bool = False,
     ) -> None:
         """Create a new proxy instance. Loads the tokenizer but does not start serving.
 
@@ -58,6 +59,8 @@ class Proxy:
                 and ``tokenizer_config.json``.
             listen_addr: Bind address (default ``127.0.0.1:0`` for a random port).
             return_routed_experts: Ask SGLang for MoE routing replay data.
+            sglang_group_cache_namespace: Send the group ID as SGLang
+                ``extra_key`` to isolate the radix-cache namespace.
         """
         ...
 

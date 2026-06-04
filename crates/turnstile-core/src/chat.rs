@@ -130,6 +130,12 @@ fn flatten_content_parts(msg: &mut serde_json::Value) {
     let Some(parts) = content.as_array() else {
         return;
     };
+    if parts
+        .iter()
+        .any(|part| part.get("type").and_then(|t| t.as_str()) == Some("image"))
+    {
+        return;
+    }
     let mut text = String::new();
     for part in parts {
         if part.get("type").and_then(|t| t.as_str()) == Some("text")
@@ -237,12 +243,16 @@ fn messages_for_template(
 }
 
 pub(crate) fn normalize_request_for_matching(
-    _state: &AppState,
-    _group_id: &GroupId,
+    state: &AppState,
+    group_id: &GroupId,
     req: &CreateChatCompletionRequest,
 ) -> Result<(NormalizedChatMessages, Option<serde_json::Value>), AppError> {
-    let messages = NormalizedChatMessages::from_oai(req.messages.clone())
-        .map_err(|e| AppError::BadRequest(format!("message normalization error: {e}")))?;
+    let messages = NormalizedChatMessages::from_oai_for_group(
+        req.messages.clone(),
+        &state.image_store,
+        &group_id.0,
+    )
+    .map_err(|e| AppError::BadRequest(format!("message normalization error: {e}")))?;
     let tools = req
         .tools
         .as_ref()
@@ -271,11 +281,16 @@ fn tools_for_template(
 // Matching uses normalize_request_for_matching(), which returns normalized
 // messages plus the raw tool JSON used for conversation identity.
 pub(crate) fn serialize_request_for_template(
+    state: &AppState,
+    group_id: &GroupId,
     req: &CreateChatCompletionRequest,
-    _tool_call_format: ToolCallFormat,
 ) -> Result<(NormalizedChatMessages, Option<serde_json::Value>), AppError> {
-    let messages = NormalizedChatMessages::from_oai(req.messages.clone())
-        .map_err(|e| AppError::BadRequest(format!("message normalization error: {e}")))?;
+    let messages = NormalizedChatMessages::from_oai_for_group(
+        req.messages.clone(),
+        &state.image_store,
+        &group_id.0,
+    )
+    .map_err(|e| AppError::BadRequest(format!("message normalization error: {e}")))?;
     Ok((messages, tools_for_template(req)?))
 }
 
@@ -315,8 +330,176 @@ pub(crate) fn render_and_tokenize(
     tools: Option<&serde_json::Value>,
 ) -> Result<(String, Vec<u32>), AppError> {
     let prompt = render_chat_template(state, messages, tools, true)?;
+    let image_refs = messages.image_refs();
+    if !image_refs.is_empty() {
+        let Some(processor) = state.processor.as_ref() else {
+            return Err(AppError::BadRequest(
+                "request contains images but no multimodal processor is loaded for this model"
+                    .to_string(),
+            ));
+        };
+        let output = processor.process_images(&image_refs, &state.image_store)?;
+        return tokenize_multimodal_prompt(state, &prompt, &output.image_token_counts);
+    }
     let input_ids = tokenize_text(state, &prompt, "tokenize error")?;
     Ok((prompt, input_ids))
+}
+
+fn expand_qwen_vl_image_placeholders(
+    prompt: &str,
+    image_token_counts: &[usize],
+) -> Result<String, AppError> {
+    const IMAGE_TOKEN: &str = "<|image_pad|>";
+
+    let mut expanded = String::with_capacity(prompt.len());
+    let mut remaining = prompt;
+    for (index, count) in image_token_counts.iter().copied().enumerate() {
+        if count == 0 {
+            return Err(AppError::Internal(format!(
+                "image placeholder {index} has zero image tokens"
+            )));
+        }
+        let Some(pos) = remaining.find(IMAGE_TOKEN) else {
+            return Err(AppError::Internal(format!(
+                "rendered multimodal prompt has fewer image placeholders than processed images: missing placeholder {index}"
+            )));
+        };
+        expanded.push_str(&remaining[..pos]);
+        for _ in 0..count {
+            expanded.push_str(IMAGE_TOKEN);
+        }
+        remaining = &remaining[pos + IMAGE_TOKEN.len()..];
+    }
+
+    if remaining.contains(IMAGE_TOKEN) {
+        return Err(AppError::Internal(
+            "rendered multimodal prompt has more image placeholders than processed images"
+                .to_string(),
+        ));
+    }
+
+    expanded.push_str(remaining);
+    Ok(expanded)
+}
+
+fn tokenize_multimodal_prompt(
+    state: &AppState,
+    prompt: &str,
+    image_token_counts: &[usize],
+) -> Result<(String, Vec<u32>), AppError> {
+    let expanded_prompt = expand_qwen_vl_image_placeholders(prompt, image_token_counts)?;
+    let input_ids = tokenize_text(state, &expanded_prompt, "tokenize multimodal prompt error")?;
+    Ok((expanded_prompt, input_ids))
+}
+
+fn build_image_data_for_backend(
+    state: &AppState,
+    messages: &NormalizedChatMessages,
+) -> Result<Vec<String>, AppError> {
+    use base64::Engine;
+
+    let refs = messages.image_refs();
+    let mut out = Vec::with_capacity(refs.len());
+    for image_ref in &refs {
+        let bytes = state.image_store.get(image_ref).ok_or_else(|| {
+            AppError::Internal(format!(
+                "image_store missing bytes for ref {}",
+                image_ref.to_hex()
+            ))
+        })?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        out.push(format!("data:image/png;base64,{encoded}"));
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy)]
+struct QwenVlPromptTokenIds {
+    vision_start: u32,
+    image_pad: u32,
+    vision_end: u32,
+}
+
+fn qwen_vl_prompt_token_ids(state: &AppState) -> Result<QwenVlPromptTokenIds, AppError> {
+    let vision_start = state
+        .tokenizer
+        .token_to_id("<|vision_start|>")
+        .ok_or_else(|| {
+            AppError::Internal(
+                "tokenizer is missing Qwen-VL <|vision_start|> token for multimodal backend request"
+                    .to_string(),
+            )
+        })?;
+    let image_pad = state
+        .tokenizer
+        .token_to_id("<|image_pad|>")
+        .ok_or_else(|| {
+            AppError::Internal(
+                "tokenizer is missing Qwen-VL <|image_pad|> token for multimodal backend request"
+                    .to_string(),
+            )
+        })?;
+    let vision_end = state
+        .tokenizer
+        .token_to_id("<|vision_end|>")
+        .ok_or_else(|| {
+            AppError::Internal(
+                "tokenizer is missing Qwen-VL <|vision_end|> token for multimodal backend request"
+                    .to_string(),
+            )
+        })?;
+
+    Ok(QwenVlPromptTokenIds {
+        vision_start,
+        image_pad,
+        vision_end,
+    })
+}
+
+fn collapse_qwen_vl_image_pad_spans(input_ids: &[u32], tokens: QwenVlPromptTokenIds) -> Vec<u32> {
+    let mut out = Vec::with_capacity(input_ids.len());
+    let mut i = 0;
+    while i < input_ids.len() {
+        if input_ids[i] == tokens.vision_start {
+            let mut j = i + 1;
+            let mut image_pad_count = 0;
+            while j < input_ids.len() && input_ids[j] == tokens.image_pad {
+                image_pad_count += 1;
+                j += 1;
+            }
+            if image_pad_count > 0 && j < input_ids.len() && input_ids[j] == tokens.vision_end {
+                out.push(tokens.vision_start);
+                out.push(tokens.image_pad);
+                out.push(tokens.vision_end);
+                i = j + 1;
+                continue;
+            }
+        }
+
+        out.push(input_ids[i]);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn input_ids_for_backend(
+    state: &AppState,
+    input_ids: &[u32],
+    has_images: bool,
+) -> Result<Vec<u32>, AppError> {
+    if !has_images {
+        return Ok(input_ids.to_vec());
+    }
+
+    // Released SGLang raw-image `/generate` paths detokenize `input_ids` before
+    // calling the HF multimodal processor. If we send the expanded training
+    // sequence here, that detokenized text contains one `<|image_pad|>` per
+    // visual patch and Qwen-VL processors interpret those as many image
+    // placeholders. Collapse each image span to the template-level placeholder
+    // for the backend request only; Turnstile still stores expanded ids for
+    // local prefix accounting.
+    let tokens = qwen_vl_prompt_token_ids(state)?;
+    Ok(collapse_qwen_vl_image_pad_spans(input_ids, tokens))
 }
 
 const SUFFIX_ANCHOR_TEXT: &str = "turnstile suffix anchor 78b2b58c3b5940d7a41ef9d8b7f37b2c";
@@ -430,6 +613,18 @@ fn render_expected_assistant_suffix_and_tokenize(
         }
         after_anchor_tail[assistant_overlap_len..].to_string()
     };
+    let image_refs = suffix_messages.image_refs();
+    if !image_refs.is_empty() {
+        let Some(processor) = state.processor.as_ref() else {
+            return Err(AppError::BadRequest(
+                "request contains images but no multimodal processor is loaded for this model"
+                    .to_string(),
+            ));
+        };
+        let output = processor.process_images(&image_refs, &state.image_store)?;
+        return tokenize_multimodal_prompt(state, &suffix_prompt, &output.image_token_counts);
+    }
+
     let suffix_tokens = tokenize_text(state, &suffix_prompt, "tokenize suffix error")?;
     Ok((suffix_prompt, suffix_tokens))
 }
@@ -443,11 +638,6 @@ fn prepare_stateful_input(
     template_tools: Option<&serde_json::Value>,
 ) -> Result<(Vec<u32>, String, PendingConversationTurn), AppError> {
     let all_input_messages = messages.clone();
-    if all_input_messages.contains_images() {
-        return Err(AppError::BadRequest(
-            "request contains images but multimodal generation is not enabled yet".to_string(),
-        ));
-    }
     let matched = {
         let conversations = state
             .conversations
@@ -585,9 +775,12 @@ async fn call_backend(
         StopConfiguration::StringArray(v) => v,
     });
 
+    let image_data = build_image_data_for_backend(state, &messages)?;
+    let backend_input_ids = input_ids_for_backend(state, &input_ids, !image_data.is_empty())?;
+
     let backend_rid = format!("turnstile-{}", uuid::Uuid::new_v4());
     let gen_req = GenerateRequest {
-        input_ids: input_ids.clone(),
+        input_ids: backend_input_ids,
         sampling_params: SamplingParams {
             max_new_tokens,
             temperature: req.temperature.map(|v| v as f64),
@@ -598,6 +791,7 @@ async fn call_backend(
         },
         return_logprob: true,
         return_routed_experts: state.return_routed_experts,
+        image_data,
     };
 
     let backend_start = std::time::Instant::now();
@@ -1098,5 +1292,96 @@ fn accumulate_chunks(
         }),
         service_tier: None,
         system_fingerprint: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_qwen_vl_image_placeholders_repeats_each_placeholder_count() {
+        let prompt = "a<|image_pad|>b<|image_pad|>c";
+        assert_eq!(
+            expand_qwen_vl_image_placeholders(prompt, &[2, 3]).unwrap(),
+            "a<|image_pad|><|image_pad|>b<|image_pad|><|image_pad|><|image_pad|>c"
+        );
+    }
+
+    #[test]
+    fn expand_qwen_vl_image_placeholders_rejects_count_mismatches() {
+        assert!(matches!(
+            expand_qwen_vl_image_placeholders("a<|image_pad|>", &[1, 1]),
+            Err(AppError::Internal(_))
+        ));
+        assert!(matches!(
+            expand_qwen_vl_image_placeholders("a<|image_pad|><|image_pad|>", &[1]),
+            Err(AppError::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn collapse_qwen_vl_image_pad_spans_collapses_each_expanded_image_span() {
+        let tokens = QwenVlPromptTokenIds {
+            vision_start: 10,
+            image_pad: 11,
+            vision_end: 12,
+        };
+        let input = vec![1, 10, 11, 11, 11, 12, 2, 10, 11, 11, 12, 3, 10, 12, 4];
+
+        assert_eq!(
+            collapse_qwen_vl_image_pad_spans(&input, tokens),
+            vec![1, 10, 11, 12, 2, 10, 11, 12, 3, 10, 12, 4]
+        );
+    }
+
+    #[test]
+    fn collapse_qwen_vl_image_pad_spans_leaves_non_image_pad_tokens_unchanged() {
+        let tokens = QwenVlPromptTokenIds {
+            vision_start: 10,
+            image_pad: 11,
+            vision_end: 12,
+        };
+        let input = vec![1, 11, 11, 2, 10, 13, 11, 12, 3];
+
+        assert_eq!(collapse_qwen_vl_image_pad_spans(&input, tokens), input);
+    }
+
+    #[test]
+    fn prepare_messages_flattens_text_only_content_arrays() {
+        let mut messages = vec![serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "hello "},
+                {"type": "text", "text": "world"}
+            ]
+        })];
+
+        prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+
+        assert_eq!(messages[0]["content"], "hello world");
+    }
+
+    #[test]
+    fn prepare_messages_preserves_multimodal_content_arrays() {
+        let mut messages = vec![serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "look "},
+                {"type": "image", "image": "<turnstile-image>"},
+                {"type": "text", "text": "here"}
+            ]
+        })];
+
+        prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+
+        assert_eq!(
+            messages[0]["content"],
+            serde_json::json!([
+                {"type": "text", "text": "look "},
+                {"type": "image", "image": "<turnstile-image>"},
+                {"type": "text", "text": "here"}
+            ])
+        );
     }
 }

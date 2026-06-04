@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use async_openai::types::chat::CreateChatCompletionRequest;
 use turnstile_core::fixture_support::{
     FixtureCase, LoadedRequestFixture, RequestFixture, backend_url_for_alias, decoded_fixture_text,
-    expected_response, fixtures_dir, generate_request_for_chat, load_fixture_cases,
-    model_config_for_model, output_logprobs_for_response_checked, render_prompt_and_tokens,
-    request_fixture_path, scaffold_request_fixture, write_pretty_json, write_request_fixture,
-    write_training_fixture,
+    expected_response, fixtures_dir, generate_request_for_chat, image_data_for_chat,
+    load_fixture_cases, model_config_for_model, output_logprobs_for_response_checked,
+    render_prompt_and_tokens, request_fixture_path, scaffold_request_fixture, write_pretty_json,
+    write_request_fixture, write_training_fixture,
 };
 use turnstile_core::sglang::GenerateResponse;
 
@@ -197,6 +197,7 @@ async fn regenerate_turn(
     }
 
     fixture.input_tokens = input_tokens;
+    fixture.image_data = image_data_for_chat(&request);
     fixture.sglang_response = generate_value;
     fixture.response = expected_response(
         case,
@@ -336,6 +337,8 @@ fn new_fixture(case: String, from: PathBuf) -> Result<(), String> {
 
 #[tokio::main]
 async fn main() {
+    pyo3::prepare_freethreaded_python();
+
     let result = match parse_command() {
         Ok(None) => {
             println!("{}", usage());

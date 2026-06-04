@@ -19,6 +19,13 @@ services:
           echo "Clearing corrupt HF cache (metadata exists but no weight files)"
           rm -rf "$$MODEL_DIR"
         fi
+        # The v0.5.10.post1 Xeon image can abort during CPU warmup in the
+        # AMX packed-linear kernel on this e2e host. These HTTP tests exercise
+        # Turnstile behavior, not SGLang's AMX path, so force the ordinary CPU
+        # linear path for a stable local backend.
+        sed -i 's/return is_amx_tile_supported and is_intel_amx_backend_available/return False/' \
+          /opt/.venv/lib/python3.12/site-packages/sglang/srt/utils/common.py \
+          /opt/.venv/lib/python3.12/site-packages/sglang/multimodal_gen/runtime/utils/common.py
         exec python3 -m sglang.launch_server \
           --model-path Qwen/Qwen2.5-0.5B-Instruct \
           --host 0.0.0.0 \

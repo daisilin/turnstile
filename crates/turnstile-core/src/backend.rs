@@ -493,6 +493,7 @@ mod tests {
             },
             return_logprob: true,
             return_routed_experts: false,
+            image_data: Vec::new(),
         };
 
         let result = backend.generate(&req, "group-1").await;
@@ -571,6 +572,7 @@ mod tests {
             },
             return_logprob: true,
             return_routed_experts: false,
+            image_data: Vec::new(),
         };
 
         backend.generate(&req, "group-123").await.unwrap();

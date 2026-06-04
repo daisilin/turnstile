@@ -1,0 +1,82 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi."
+      }
+    ],
+    "max_tokens": 8
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_vl_multiturn_image_suffix-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "Okay.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 11,
+      "completion_tokens": 3,
+      "total_tokens": 14
+    }
+  },
+  "input_tokens": [
+    151644,
+    872,
+    198,
+    45764,
+    15588,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "Okay.",
+    "output_ids": [
+      32313,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-qwen3_vl_multiturn_image_suffix-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 11,
+      "completion_tokens": 3,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          32313,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,272 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Compare these images: "
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg=="
+            }
+          },
+          {
+            "type": "text",
+            "text": " and "
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQEAAAjDsIF/z2ACvlRAU8nks369AwAAAAAAAAAAgMMWocYBP7wfsd0AAAAASUVORK5CYII="
+            }
+          },
+          {
+            "type": "text",
+            "text": ". How many images are there?"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 8
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_vl_two_images_same_message-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "Both images are present.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 154,
+      "completion_tokens": 6,
+      "total_tokens": 160
+    }
+  },
+  "input_tokens": [
+    151644,
+    872,
+    198,
+    27374,
+    1493,
+    5335,
+    25,
+    220,
+    151652,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151653,
+    323,
+    220,
+    151652,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151653,
+    13,
+    2585,
+    1657,
+    5335,
+    525,
+    1052,
+    30,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "image_data": [
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg==",
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQEAAAjDsIF/z2ACvlRAU8nks369AwAAAAAAAAAAgMMWocYBP7wfsd0AAAAASUVORK5CYII="
+  ],
+  "sglang_response": {
+    "text": "Both images are present.",
+    "output_ids": [
+      20629,
+      5335,
+      525,
+      3042,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-qwen3_vl_two_images_same_message-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 154,
+      "completion_tokens": 6,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          20629,
+          null
+        ],
+        [
+          -0.1,
+          5335,
+          null
+        ],
+        [
+          -0.1,
+          525,
+          null
+        ],
+        [
+          -0.1,
+          3042,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

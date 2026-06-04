@@ -1,12 +1,14 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
-from transformers import AutoProcessor
+from transformers import AutoImageProcessor, AutoProcessor, AutoTokenizer
 
 MODEL_CONFIGS: dict[str, str] = {
     "qwen2_5_0_5b_instruct": "Qwen/Qwen2.5-0.5B-Instruct",
     "qwen1_5_moe_a2_7b_chat": "Qwen/Qwen1.5-MoE-A2.7B-Chat",
     "qwen3_0_6b": "Qwen/Qwen3-0.6B",
+    "qwen3_vl_2b_instruct": "Qwen/Qwen3-VL-2B-Instruct",
 }
 
 FIXTURES_DIR = (
@@ -18,13 +20,32 @@ FIXTURES_DIR = (
     / "tokenization"
 )
 
-_processor_cache: dict[str, AutoProcessor] = {}
+_processor_cache: dict[str, Any] = {}
+_image_processor_cache: dict[str, Any] = {}
 
 
-def get_processor(hf_id: str) -> AutoProcessor:
+def get_processor(hf_id: str) -> Any:
     if hf_id not in _processor_cache:
-        _processor_cache[hf_id] = AutoProcessor.from_pretrained(hf_id)
+        if hf_id == "Qwen/Qwen3-VL-2B-Instruct":
+            _processor_cache[hf_id] = AutoTokenizer.from_pretrained(
+                hf_id,
+                trust_remote_code=True,
+            )
+        else:
+            _processor_cache[hf_id] = AutoProcessor.from_pretrained(
+                hf_id,
+                trust_remote_code=True,
+            )
     return _processor_cache[hf_id]
+
+
+def get_image_processor(hf_id: str) -> Any:
+    if hf_id not in _image_processor_cache:
+        _image_processor_cache[hf_id] = AutoImageProcessor.from_pretrained(
+            hf_id,
+            trust_remote_code=True,
+        )
+    return _image_processor_cache[hf_id]
 
 
 def alias_for_model(model: str) -> str:

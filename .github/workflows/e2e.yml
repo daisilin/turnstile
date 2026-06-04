@@ -13,6 +13,14 @@ jobs:
       SGLANG_PORT: "30000"
     steps:
       - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Python for PyO3
+        run: |
+          uv python install 3.12
+          python_bin="$(VIRTUAL_ENV= uv python find --managed-python --no-project 3.12)"
+          python_lib_dir="$("$python_bin" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+          echo "PYO3_PYTHON=$python_bin" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$python_lib_dir${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "$GITHUB_ENV"
       - name: Install Rust toolchain
         run: |
           if ! command -v rustup &>/dev/null; then

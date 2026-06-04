@@ -101,15 +101,6 @@ impl NormalizedChatMessages {
         out
     }
 
-    pub(crate) fn contains_images(&self) -> bool {
-        self.0.iter().any(|message| {
-            message
-                .content
-                .iter()
-                .any(|part| matches!(part, NormalizedContentPart::Image(_)))
-        })
-    }
-
     pub(crate) fn to_model_input_values(&self) -> Vec<Value> {
         self.0
             .iter()
@@ -355,11 +346,13 @@ impl NormalizedChatMessage {
                     NormalizedContentPart::Text(text) => {
                         json!({"type": "text", "text": text})
                     }
-                    NormalizedContentPart::Image(image_ref) => json!({
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("turnstile:image_ref:{}", image_ref.to_hex()),
-                        },
+                    // Template rendering only needs an image-shaped content part.
+                    // The real bytes stay in ImageStore, and image_refs()
+                    // preserves the occurrence order used by the processor and
+                    // backend image_data.
+                    NormalizedContentPart::Image(_) => json!({
+                        "type": "image",
+                        "image": "<turnstile-image>",
                     }),
                 })
                 .collect(),

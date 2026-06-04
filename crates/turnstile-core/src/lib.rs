@@ -8,6 +8,7 @@ mod groups;
 mod image_store;
 mod normalized;
 mod output;
+mod processor;
 mod routed_experts;
 mod server;
 pub mod sglang;
@@ -101,6 +102,7 @@ pub(crate) struct AppState {
     pub(crate) groups: Arc<Mutex<groups::GroupStore>>,
     pub(crate) conversations: Arc<Mutex<conversation::ConversationStore>>,
     pub(crate) image_store: Arc<image_store::ImageStore>,
+    pub(crate) processor: Option<Arc<processor::MultimodalProcessor>>,
     pub(crate) backend: Arc<dyn backend::Backend>,
     pub(crate) tool_call_format: output::ToolCallFormat,
     pub(crate) return_routed_experts: bool,
@@ -133,12 +135,12 @@ fn load_chat_template(model: &str) -> String {
 }
 
 fn tool_call_format_for_model(model: &str, template: &str) -> output::ToolCallFormat {
-    if model.to_ascii_lowercase().contains("qwen3") {
-        assert!(
-            template.contains("message.reasoning_content is string")
-                && template.contains("content.split('</think>')"),
-            "Qwen3 chat template should expose reasoning_content and split <think> blocks"
-        );
+    // Detect Qwen3 thinking models from the template, not just the model name:
+    // Qwen3-VL contains "qwen3" but does not use the text Qwen3
+    // reasoning_content / <think>...</think> template contract.
+    let has_thinking = template.contains("message.reasoning_content is string")
+        && template.contains("content.split('</think>')");
+    if model.to_ascii_lowercase().contains("qwen3") && has_thinking {
         output::ToolCallFormat::Qwen3ToolCall
     } else {
         output::ToolCallFormat::QwenToolCall
@@ -171,6 +173,8 @@ fn load_model_with_options(
     let template_str = load_chat_template(model);
     let tool_call_format = tool_call_format_for_model(model, &template_str);
     let env = template::build_environment(template_str);
+    let processor = processor::MultimodalProcessor::try_load(model)
+        .unwrap_or_else(|e| panic!("failed to load multimodal processor for {model}: {e}"));
 
     let req_log_path = request_log_path();
     if let Some(ref p) = req_log_path {
@@ -183,6 +187,7 @@ fn load_model_with_options(
         groups: Arc::new(Mutex::new(groups::GroupStore::default())),
         conversations: Arc::new(Mutex::new(conversation::ConversationStore::default())),
         image_store: Arc::new(image_store::ImageStore::default()),
+        processor,
         backend,
         tool_call_format,
         return_routed_experts,
@@ -333,6 +338,43 @@ mod tests {
         assert!(!ids.is_empty());
         let decoded = state.tokenizer.decode(ids, true).unwrap();
         assert_eq!(decoded, text);
+    }
+
+    #[test]
+    fn tool_call_format_detection_uses_model_and_template() {
+        let qwen3_thinking_template =
+            "message.reasoning_content is string ... content.split('</think>')";
+        let qwen_vl_template = "qwen vl template without text thinking markers";
+        let cases = [
+            (
+                "Qwen/Qwen2.5-0.5B-Instruct",
+                qwen3_thinking_template,
+                ToolCallFormat::QwenToolCall,
+            ),
+            (
+                "Qwen/Qwen3-0.6B",
+                qwen3_thinking_template,
+                ToolCallFormat::Qwen3ToolCall,
+            ),
+            (
+                "Qwen/Qwen3-VL-2B-Instruct",
+                qwen_vl_template,
+                ToolCallFormat::QwenToolCall,
+            ),
+            (
+                "Other/ThinkingModel",
+                qwen3_thinking_template,
+                ToolCallFormat::QwenToolCall,
+            ),
+        ];
+
+        for (model, template, expected) in cases {
+            assert_eq!(
+                tool_call_format_for_model(model, template),
+                expected,
+                "{model} should map to {expected:?}"
+            );
+        }
     }
 
     #[test]
@@ -608,6 +650,7 @@ mod tests {
     struct ExpectedBackendCall {
         label: String,
         input_tokens: Vec<u32>,
+        image_data: Vec<String>,
         sglang_response: GenerateResponse,
         return_routed_experts: bool,
     }
@@ -680,6 +723,22 @@ mod tests {
                         .unwrap_or_else(|e| e.into_inner())
                         .push(msg);
                     return Err(AppError::Internal("fixture backend input mismatch".into()));
+                }
+
+                if req.image_data != call.image_data {
+                    let msg = format!(
+                        "\n  fixture: {}\n    expected backend image_data entries: {}\n    actual backend image_data entries:   {}",
+                        call.label,
+                        call.image_data.len(),
+                        req.image_data.len(),
+                    );
+                    self.failures
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(msg);
+                    return Err(AppError::Internal(
+                        "fixture backend image_data mismatch".into(),
+                    ));
                 }
 
                 if req.return_routed_experts != call.return_routed_experts {
@@ -778,9 +837,15 @@ mod tests {
                 .iter()
                 .map(|turn| {
                     let sglang_response = fixture_support::parse_sglang_response(&turn.fixture);
+                    let generate_request = fixture_support::generate_request_for_chat(
+                        &turn.request,
+                        turn.fixture.input_tokens.clone(),
+                        settings,
+                    );
                     ExpectedBackendCall {
                         label: format!("{case}/{}", turn.name),
-                        input_tokens: turn.fixture.input_tokens.clone(),
+                        input_tokens: generate_request.input_ids,
+                        image_data: generate_request.image_data,
                         sglang_response,
                         return_routed_experts: settings.return_routed_experts,
                     }
@@ -789,6 +854,15 @@ mod tests {
             let backend = Arc::new(FixtureBackend::new(backend_calls));
             let mut state =
                 load_model_with_options(&model, backend.clone(), settings.return_routed_experts);
+            let case_has_images = turns
+                .iter()
+                .any(|turn| !fixture_support::image_data_for_chat(&turn.request).is_empty());
+            if case_has_images && state.processor.is_none() {
+                eprintln!(
+                    "[{case}] skipping multimodal fixture case because no multimodal processor is loaded"
+                );
+                continue;
+            }
 
             for turn in &turns {
                 let sglang_response = fixture_support::parse_sglang_response(&turn.fixture);

@@ -1,9 +1,62 @@
 """Use sglang's real chat preprocessing before calling apply_chat_template."""
 
+import json
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic import BaseModel
+
 from sglang_import_shim import SglangChatApi, load_sglang_chat_api
+
+
+class _FunctionDef(BaseModel):
+    description: str | None = None
+    name: str
+    parameters: dict[str, Any] | None = None
+    strict: bool = False
+
+
+class _ToolParam(BaseModel):
+    type: str
+    function: _FunctionDef
+
+
+def normalize_tools_for_template(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize tools via pydantic model_dump(), matching sglang's behavior."""
+    return [_ToolParam(**tool).model_dump() for tool in tools]
+
+
+def prepare_messages_for_template(
+    messages: list[dict[str, Any]], *, preserve_multimodal_content: bool
+) -> list[dict[str, Any]]:
+    """Apply the message normalization that happens before HF chat templates."""
+    messages = deepcopy(messages)
+    for msg in messages:
+        if isinstance(msg.get("content"), list) and preserve_multimodal_content:
+            content = []
+            for part in msg["content"]:
+                if part.get("type") == "text":
+                    content.append(part)
+                elif part.get("type") == "image_url":
+                    content.append({"type": "image", "image": "<turnstile-image>"})
+            msg["content"] = content
+        elif isinstance(msg.get("content"), list):
+            msg["content"] = "".join(
+                part["text"]
+                for part in msg["content"]
+                if part.get("type") == "text" and "text" in part
+            )
+
+        for tc in msg.get("tool_calls") or []:
+            func = tc.get("function", {})
+            if isinstance(func.get("arguments"), str):
+                try:
+                    func["arguments"] = json.loads(func["arguments"])
+                except json.JSONDecodeError:
+                    pass
+
+    return messages
 
 
 class _StringPromptTokenizer:

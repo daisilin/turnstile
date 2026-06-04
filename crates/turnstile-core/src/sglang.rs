@@ -32,6 +32,11 @@ pub struct GenerateRequest {
     pub return_logprob: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub return_routed_experts: bool,
+    /// Per-image data URLs forwarded to SGLang for multimodal generation.
+    /// One entry per image occurrence referenced by `input_ids` in left-to-right
+    /// prompt order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub image_data: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -88,10 +93,15 @@ mod tests {
             },
             return_logprob: true,
             return_routed_experts: false,
+            image_data: Vec::new(),
         };
         let json = serde_json::to_value(&req).unwrap();
 
         assert!(json.get("return_routed_experts").is_none());
+        assert!(
+            json.get("image_data").is_none(),
+            "image_data should be omitted when empty"
+        );
     }
 
     #[test]
@@ -108,10 +118,35 @@ mod tests {
             },
             return_logprob: true,
             return_routed_experts: true,
+            image_data: Vec::new(),
         };
         let json = serde_json::to_value(&req).unwrap();
 
         assert_eq!(json["return_routed_experts"], true);
+    }
+
+    #[test]
+    fn generate_request_serializes_image_data_when_present() {
+        let req = GenerateRequest {
+            input_ids: vec![1, 2, 3],
+            sampling_params: SamplingParams {
+                max_new_tokens: 4,
+                temperature: None,
+                top_p: None,
+                stop: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+            },
+            return_logprob: true,
+            return_routed_experts: false,
+            image_data: vec!["data:image/png;base64,abc".into()],
+        };
+        let json = serde_json::to_value(&req).unwrap();
+
+        assert_eq!(
+            json["image_data"],
+            serde_json::json!(["data:image/png;base64,abc"])
+        );
     }
 
     #[test]

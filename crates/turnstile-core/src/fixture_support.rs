@@ -35,6 +35,10 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
         alias: "qwen3_0_6b",
         hf_id: "Qwen/Qwen3-0.6B",
     },
+    FixtureModelConfig {
+        alias: "qwen3_vl_2b_instruct",
+        hf_id: "Qwen/Qwen3-VL-2B-Instruct",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -48,6 +52,8 @@ pub struct RequestFixture {
     pub request: serde_json::Value,
     pub response: serde_json::Value,
     pub input_tokens: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_data: Vec<String>,
     pub sglang_response: serde_json::Value,
 }
 
@@ -280,6 +286,7 @@ pub fn scaffold_request_fixture(request: serde_json::Value) -> RequestFixture {
         request,
         response: serde_json::Value::Object(serde_json::Map::new()),
         input_tokens: Vec::new(),
+        image_data: Vec::new(),
         sglang_response: serde_json::Value::Object(serde_json::Map::new()),
     }
 }
@@ -300,7 +307,8 @@ pub fn render_prompt_and_tokens(
     req: &CreateChatCompletionRequest,
 ) -> Result<(String, Vec<u32>), AppError> {
     let state = load_model(&req.model, noop_backend());
-    let (messages, tools) = chat::serialize_request_for_template(req, state.tool_call_format)?;
+    let group_id = crate::GroupId("fixture".to_string());
+    let (messages, tools) = chat::serialize_request_for_template(&state, &group_id, req)?;
     chat::render_and_tokenize(&state, &messages, tools.as_ref())
 }
 
@@ -327,9 +335,17 @@ pub fn generate_request_for_chat(
         StopConfiguration::String(s) => vec![s],
         StopConfiguration::StringArray(v) => v,
     });
+    let image_data = image_data_for_chat(req);
+    let backend_input_ids = if image_data.is_empty() {
+        input_tokens
+    } else {
+        let state = load_model(&req.model, noop_backend());
+        chat::input_ids_for_backend(&state, &input_tokens, true)
+            .unwrap_or_else(|e| panic!("building fixture backend input ids: {e}"))
+    };
 
     GenerateRequest {
-        input_ids: input_tokens,
+        input_ids: backend_input_ids,
         sampling_params: SamplingParams {
             max_new_tokens,
             temperature: req.temperature.map(|v| v as f64),
@@ -340,7 +356,39 @@ pub fn generate_request_for_chat(
         },
         return_logprob: true,
         return_routed_experts: settings.return_routed_experts,
+        image_data,
     }
+}
+
+pub fn image_data_for_chat(req: &CreateChatCompletionRequest) -> Vec<String> {
+    let messages = serde_json::to_value(&req.messages)
+        .unwrap_or_else(|e| panic!("serializing fixture request messages: {e}"));
+    let Some(messages) = messages.as_array() else {
+        return Vec::new();
+    };
+    let mut image_data = Vec::new();
+    for message in messages {
+        let Some(parts) = message
+            .get("content")
+            .and_then(|content| content.as_array())
+        else {
+            continue;
+        };
+        for part in parts {
+            if part.get("type").and_then(|value| value.as_str()) != Some("image_url") {
+                continue;
+            }
+            let Some(url) = part
+                .get("image_url")
+                .and_then(|image_url| image_url.get("url"))
+                .and_then(|url| url.as_str())
+            else {
+                continue;
+            };
+            image_data.push(url.to_string());
+        }
+    }
+    image_data
 }
 
 pub fn expected_response(

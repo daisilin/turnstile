@@ -1,0 +1,199 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hi."
+      },
+      {
+        "role": "assistant",
+        "content": "Okay."
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg=="
+            }
+          },
+          {
+            "type": "text",
+            "text": " What color is this?"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 8
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_vl_multiturn_image_suffix-2",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "It is red.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-VL-2B-Instruct",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 94,
+      "completion_tokens": 5,
+      "total_tokens": 99
+    }
+  },
+  "input_tokens": [
+    151644,
+    872,
+    198,
+    45764,
+    15588,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    32313,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    151652,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151655,
+    151653,
+    3555,
+    1894,
+    374,
+    419,
+    30,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "image_data": [
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg=="
+  ],
+  "sglang_response": {
+    "text": "It is red.",
+    "output_ids": [
+      2132,
+      374,
+      2518,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-qwen3_vl_multiturn_image_suffix-2",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 94,
+      "completion_tokens": 5,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          2132,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          2518,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

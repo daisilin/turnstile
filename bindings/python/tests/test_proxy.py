@@ -1,3 +1,6 @@
+import sys
+import types
+
 import httpx
 import pytest
 
@@ -5,6 +8,52 @@ import turnstile
 
 
 MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+QWEN3_VL_MODEL = "Qwen/Qwen3-VL-2B-Instruct"
+TINY_RED_PNG_DATA_URL = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NMQEAAAjDMMC/"
+    "ZzDBvlRA01vZJvwHAAAAAAAAAAAAbx2jxAE/i2AjOgAAAABJRU5ErkJggg=="
+)
+
+
+def install_fake_multimodal_processor(monkeypatch):
+    class FakeImage:
+        def convert(self, _mode):
+            return self
+
+    pil_module = types.ModuleType("PIL")
+    pil_image_module = types.ModuleType("PIL.Image")
+    pil_image_module.open = lambda _bytes_io: FakeImage()
+    pil_module.Image = pil_image_module
+    monkeypatch.setitem(sys.modules, "PIL", pil_module)
+    monkeypatch.setitem(sys.modules, "PIL.Image", pil_image_module)
+
+    class FakeGrid:
+        def tolist(self):
+            return [[1, 16, 16]]
+
+    class FakeImageProcessor:
+        merge_size = 2
+
+        def __call__(self, *args, **kwargs):
+            assert args == ()
+            assert kwargs["return_tensors"] == "pt"
+            assert len(kwargs["images"]) == 1
+            return {"image_grid_thw": FakeGrid()}
+
+    class FakeProcessor:
+        image_processor = FakeImageProcessor()
+
+    class FakeAutoProcessor:
+        @staticmethod
+        def from_pretrained(model, **kwargs):
+            assert model == QWEN3_VL_MODEL
+            assert kwargs["trust_remote_code"] is True
+            return FakeProcessor()
+
+    transformers_module = types.ModuleType("transformers")
+    transformers_module.AutoProcessor = FakeAutoProcessor
+    monkeypatch.setitem(sys.modules, "transformers", transformers_module)
 
 
 @pytest.fixture()
@@ -98,3 +147,39 @@ def test_sglang_group_cache_namespace_constructor_arg(mock_backend_url):
     p.start()
     assert p.addr is not None
     p.stop()
+
+
+def test_context_manager_handles_image_chat_completion(mock_backend, monkeypatch):
+    install_fake_multimodal_processor(monkeypatch)
+
+    with turnstile.Proxy(
+        backend_url=mock_backend.url,
+        model=QWEN3_VL_MODEL,
+    ) as proxy:
+        group_id = proxy.create_group(max_trajectory_tokens=4096)
+        resp = httpx.post(
+            f"http://{proxy.addr}/group/{group_id}/v1/chat/completions",
+            json={
+                "model": QWEN3_VL_MODEL,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": TINY_RED_PNG_DATA_URL},
+                            },
+                            {"type": "text", "text": "What color is this?"},
+                        ],
+                    }
+                ],
+                "max_tokens": 1,
+            },
+            timeout=30,
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert len(mock_backend.generate_requests) == 1
+    backend_request = mock_backend.generate_requests[0]
+    assert backend_request["image_data"] == [TINY_RED_PNG_DATA_URL]
+    assert backend_request["return_logprob"] is True

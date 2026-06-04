@@ -11,4 +11,6 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.24", features = ["extension-module"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
-turnstile-core = { path = "../../crates/turnstile-core" }
+# The Python package is already running inside a Python interpreter, so do not
+# inherit turnstile-core's default pyo3/auto-initialize embedding mode.
+turnstile-core = { path = "../../crates/turnstile-core", default-features = false }

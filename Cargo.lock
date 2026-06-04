@@ -2224,6 +2224,7 @@ dependencies = [
  "base64 0.22.1",
  "hf-hub",
  "minijinja",
+ "pyo3",
  "reqwest",
  "serde",
  "serde_json",

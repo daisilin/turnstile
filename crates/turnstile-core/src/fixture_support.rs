@@ -39,6 +39,10 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
         alias: "qwen3_vl_2b_instruct",
         hf_id: "Qwen/Qwen3-VL-2B-Instruct",
     },
+    FixtureModelConfig {
+        alias: "qwen3_vl_32b_thinking",
+        hf_id: "Qwen/Qwen3-VL-32B-Thinking",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

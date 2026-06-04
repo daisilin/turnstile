@@ -135,6 +135,36 @@ Run the parser tests.<|im_end|>
 <|im_start|>assistant
 """,
     ),
+    # Qwen3-VL Thinking strips historical reasoning content when rendering a
+    # full message history statelessly. Turnstile statefully replays the exact
+    # generated output tokens from request_1, so request_2 intentionally keeps
+    # the prior reasoning span in the prefix.
+    (
+        "qwen3_vl_thinking_history_replay",
+        "request_2",
+    ): PromptTextMismatch(
+        reason="stateful replay preserves Qwen3-VL Thinking historical reasoning tokens",
+        turnstile_prompt=r"""<|im_start|>user
+Solve 2+2.<|im_end|>
+<|im_start|>assistant
+<think>
+private chain of thought</think>
+The answer is 4.<|im_end|>
+<|im_start|>user
+Repeat the answer.<|im_end|>
+<|im_start|>assistant
+<think>
+""",
+        sglang_prompt=r"""<|im_start|>user
+Solve 2+2.<|im_end|>
+<|im_start|>assistant
+The answer is 4.<|im_end|>
+<|im_start|>user
+Repeat the answer.<|im_end|>
+<|im_start|>assistant
+<think>
+""",
+    ),
     # Real sglang rewrites a final assistant history message to user unless
     # continue_final_message is set. Turnstile preserves the assistant role.
     (

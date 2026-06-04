@@ -1,0 +1,179 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-VL-32B-Thinking",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Solve 2+2."
+      },
+      {
+        "role": "assistant",
+        "content": "private chain of thought</think>\nThe answer is 4."
+      },
+      {
+        "role": "user",
+        "content": "Repeat the answer."
+      }
+    ],
+    "max_tokens": 16,
+    "temperature": 0.0
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_vl_thinking_history_replay-2",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "repeat answer</think>\nThe answer is still 4.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-VL-32B-Thinking",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 45,
+      "completion_tokens": 12,
+      "total_tokens": 57
+    }
+  },
+  "input_tokens": [
+    151644,
+    872,
+    198,
+    50,
+    3948,
+    220,
+    17,
+    10,
+    17,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    198,
+    1996,
+    8781,
+    315,
+    3381,
+    151668,
+    198,
+    785,
+    4226,
+    374,
+    220,
+    19,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    38718,
+    279,
+    4226,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    198
+  ],
+  "sglang_response": {
+    "text": "repeat answer</think>\nThe answer is still 4.",
+    "output_ids": [
+      30624,
+      4226,
+      151668,
+      198,
+      785,
+      4226,
+      374,
+      2058,
+      220,
+      19,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-qwen3_vl_thinking_history_replay-2",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 45,
+      "completion_tokens": 12,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          30624,
+          null
+        ],
+        [
+          -0.1,
+          4226,
+          null
+        ],
+        [
+          -0.1,
+          151668,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          785,
+          null
+        ],
+        [
+          -0.1,
+          4226,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          2058,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          19,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

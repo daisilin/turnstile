@@ -1,0 +1,149 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-VL-32B-Thinking",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Solve 2+2."
+      }
+    ],
+    "max_tokens": 16,
+    "temperature": 0.0
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_vl_thinking_history_replay-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "private chain of thought</think>\nThe answer is 4.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-VL-32B-Thinking",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 17,
+      "completion_tokens": 13,
+      "total_tokens": 30
+    }
+  },
+  "input_tokens": [
+    151644,
+    872,
+    198,
+    50,
+    3948,
+    220,
+    17,
+    10,
+    17,
+    13,
+    151645,
+    198,
+    151644,
+    77091,
+    198,
+    151667,
+    198
+  ],
+  "sglang_response": {
+    "text": "private chain of thought</think>\nThe answer is 4.",
+    "output_ids": [
+      1996,
+      8781,
+      315,
+      3381,
+      151668,
+      198,
+      785,
+      4226,
+      374,
+      220,
+      19,
+      13,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-qwen3_vl_thinking_history_replay-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 17,
+      "completion_tokens": 13,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          1996,
+          null
+        ],
+        [
+          -0.1,
+          8781,
+          null
+        ],
+        [
+          -0.1,
+          315,
+          null
+        ],
+        [
+          -0.1,
+          3381,
+          null
+        ],
+        [
+          -0.1,
+          151668,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          785,
+          null
+        ],
+        [
+          -0.1,
+          4226,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          19,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

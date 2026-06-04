@@ -1,0 +1,12 @@
+<|im_start|>user
+Solve 2+2.<|im_end|>
+<|im_start|>assistant
+<think>
+private chain of thought</think>
+The answer is 4.<|im_end|>
+<|im_start|>user
+Repeat the answer.<|im_end|>
+<|im_start|>assistant
+<think>
+repeat answer</think>
+The answer is still 4.<|im_end|>

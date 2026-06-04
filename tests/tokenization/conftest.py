@@ -9,6 +9,7 @@ MODEL_CONFIGS: dict[str, str] = {
     "qwen1_5_moe_a2_7b_chat": "Qwen/Qwen1.5-MoE-A2.7B-Chat",
     "qwen3_0_6b": "Qwen/Qwen3-0.6B",
     "qwen3_vl_2b_instruct": "Qwen/Qwen3-VL-2B-Instruct",
+    "qwen3_vl_32b_thinking": "Qwen/Qwen3-VL-32B-Thinking",
 }
 
 FIXTURES_DIR = (
@@ -26,7 +27,10 @@ _image_processor_cache: dict[str, Any] = {}
 
 def get_processor(hf_id: str) -> Any:
     if hf_id not in _processor_cache:
-        if hf_id == "Qwen/Qwen3-VL-2B-Instruct":
+        if hf_id in {
+            "Qwen/Qwen3-VL-2B-Instruct",
+            "Qwen/Qwen3-VL-32B-Thinking",
+        }:
             _processor_cache[hf_id] = AutoTokenizer.from_pretrained(
                 hf_id,
                 trust_remote_code=True,

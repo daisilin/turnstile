@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from transformers import AutoImageProcessor, AutoProcessor, AutoTokenizer
+from transformers import AutoProcessor, AutoTokenizer
 
 MODEL_CONFIGS: dict[str, str] = {
     "qwen2_5_0_5b_instruct": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -22,7 +22,7 @@ FIXTURES_DIR = (
 )
 
 _processor_cache: dict[str, Any] = {}
-_image_processor_cache: dict[str, Any] = {}
+_full_processor_cache: dict[str, Any] = {}
 
 
 def get_processor(hf_id: str) -> Any:
@@ -43,13 +43,13 @@ def get_processor(hf_id: str) -> Any:
     return _processor_cache[hf_id]
 
 
-def get_image_processor(hf_id: str) -> Any:
-    if hf_id not in _image_processor_cache:
-        _image_processor_cache[hf_id] = AutoImageProcessor.from_pretrained(
+def get_full_processor(hf_id: str) -> Any:
+    if hf_id not in _full_processor_cache:
+        _full_processor_cache[hf_id] = AutoProcessor.from_pretrained(
             hf_id,
             trust_remote_code=True,
         )
-    return _image_processor_cache[hf_id]
+    return _full_processor_cache[hf_id]
 
 
 def alias_for_model(model: str) -> str:

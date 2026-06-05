@@ -7,9 +7,7 @@ require the HF tokenizer to reproduce the exact fixture token IDs.
 """
 
 import json
-from base64 import b64decode
 from dataclasses import dataclass
-from io import BytesIO
 
 import pytest
 
@@ -17,12 +15,11 @@ from conftest import (
     FIXTURES_DIR,
     MODEL_CONFIGS,
     alias_for_model,
-    get_image_processor,
+    get_full_processor,
     get_processor,
 )
 from transforms import (
-    normalize_tools_for_template,
-    prepare_messages_for_template,
+    multimodal_input_tokens_with_sglang,
     render_request_with_sglang,
 )
 
@@ -378,63 +375,13 @@ def test_input_prompt_text_matches_fixture(case_name: str, request_name: str) ->
     request = fixture["request"]
     assert isinstance(request, dict)
     if _request_has_images(request):
-        pytest.skip("multimodal fixtures are checked by exact HF processor token parity")
+        pytest.skip("multimodal fixtures are checked by exact sglang processor token parity")
 
     if error := _render_failure_message(_render_fixture(case_name, request_name)):
         pytest.fail(error)
 
 
-def _images_from_messages(messages: list[dict[str, object]]) -> list[object]:
-    try:
-        from PIL import Image
-    except ImportError:
-        pytest.skip("multimodal fixture token expansion requires Pillow")
-
-    images: list[object] = []
-    for message in messages:
-        content = message.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if not isinstance(part, dict) or part.get("type") != "image_url":
-                continue
-            image_url = part.get("image_url")
-            assert isinstance(image_url, dict)
-            url = image_url.get("url")
-            assert isinstance(url, str)
-            prefix = "base64,"
-            assert prefix in url
-            image_bytes = b64decode(url.split(prefix, 1)[1])
-            images.append(Image.open(BytesIO(image_bytes)))
-    return images
-
-
-def _image_token_counts(image_processor: object, images: list[object]) -> list[int]:
-    processed = image_processor(images=images)
-    merge_size = image_processor.merge_size
-    merge_area = merge_size * merge_size
-    counts = []
-    for grid in processed["image_grid_thw"].tolist():
-        patch_count = grid[0] * grid[1] * grid[2]
-        assert patch_count % merge_area == 0
-        counts.append(patch_count // merge_area)
-    return counts
-
-
-def _expand_image_placeholders(rendered: str, image_token_counts: list[int]) -> str:
-    image_token = "<|image_pad|>"
-    expanded = ""
-    remaining = rendered
-    for count in image_token_counts:
-        pos = remaining.find(image_token)
-        assert pos >= 0
-        expanded += remaining[:pos] + image_token * count
-        remaining = remaining[pos + len(image_token) :]
-    assert image_token not in remaining
-    return expanded + remaining
-
-
-def test_multimodal_input_tokens_match_hf_processor(
+def test_multimodal_input_tokens_match_sglang_processor(
     case_name: str,
     request_name: str,
 ) -> None:
@@ -446,32 +393,8 @@ def test_multimodal_input_tokens_match_hf_processor(
 
     alias = alias_for_model(request["model"])
     assert alias == "qwen3_vl_2b_instruct"
-    tokenizer = get_processor(MODEL_CONFIGS[alias])
-    image_processor = get_image_processor(MODEL_CONFIGS[alias])
-
-    messages = request["messages"]
-    assert isinstance(messages, list)
-    images = _images_from_messages(messages)
-    template_messages = prepare_messages_for_template(
-        messages,
-        preserve_multimodal_content=True,
-    )
-    tools = request.get("tools")
-    if tools is not None:
-        assert isinstance(tools, list)
-        tools = normalize_tools_for_template(tools)
-
-    rendered = tokenizer.apply_chat_template(
-        template_messages,
-        tools=tools,
-        add_generation_prompt=True,
-        tokenize=False,
-    )
-    expanded = _expand_image_placeholders(
-        rendered,
-        _image_token_counts(image_processor, images),
-    )
-    actual_tokens = tokenizer.encode(expanded, add_special_tokens=False)
+    processor = get_full_processor(MODEL_CONFIGS[alias])
+    actual_tokens = multimodal_input_tokens_with_sglang(request, processor)
 
     expected_tokens = fixture["input_tokens"]
     assert actual_tokens == expected_tokens, (

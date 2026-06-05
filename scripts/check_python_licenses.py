@@ -38,6 +38,7 @@ LICENSE_TEXT_NORMALIZATIONS = {
     "Apache 2.0 License": "Apache-2.0",
     "Apache License, Version 2.0": "Apache-2.0",
     "Apache-2.0": "Apache-2.0",
+    "BSD": "BSD",
     "BSD-3-Clause": "BSD-3-Clause",
     "ISC License": "ISC",
     "MIT": "MIT",
@@ -206,6 +207,12 @@ def fetch_pypi_info(name: str, version: str) -> dict[str, Any]:
     return payload.get("info", {})
 
 
+def pypi_metadata_version(version: str) -> str:
+    # CPU/GPU wheels from non-PyPI indexes use PEP 440 local versions such as
+    # 2.9.1+cpu. PyPI publishes metadata for the public base version.
+    return version.split("+", 1)[0]
+
+
 def strip_outer_parens(tokens: list[str]) -> list[str]:
     while len(tokens) >= 2 and tokens[0] == "(" and tokens[-1] == ")":
         depth = 0
@@ -356,9 +363,10 @@ def check_packages_with_exceptions(
     findings: list[Finding] = []
     info_cache: dict[tuple[str, str], dict[str, Any]] = {}
     for package in packages:
-        cache_key = (package.name, package.version)
+        metadata_version = pypi_metadata_version(package.version)
+        cache_key = (package.name, metadata_version)
         if cache_key not in info_cache:
-            info_cache[cache_key] = fetch_pypi_info(package.name, package.version)
+            info_cache[cache_key] = fetch_pypi_info(package.name, metadata_version)
 
         evidence = collect_license_evidence(info_cache[cache_key])
         package_allowed = allowed | exception_allowed_licenses(package, exceptions)

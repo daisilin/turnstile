@@ -111,6 +111,10 @@ pub fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tokenization")
 }
 
+pub fn load_cached_tokenizer(model: &str) -> tokenizers::Tokenizer {
+    crate::load_tokenizer(model)
+}
+
 pub fn load_fixture_settings(case_dir: &Path) -> FixtureSettings {
     let path = case_dir.join("settings.json");
     if !path.exists() {

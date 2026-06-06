@@ -198,8 +198,7 @@ async fn start_cancellable_sglang_backend(
 const MODEL: &str = "Qwen/Qwen2.5-0.5B-Instruct";
 
 fn create_mock_backend() -> Arc<MockBackend> {
-    let tokenizer =
-        tokenizers::Tokenizer::from_pretrained(MODEL, None).expect("failed to load tokenizer");
+    let tokenizer = turnstile_core::fixture_support::load_cached_tokenizer(MODEL);
     Arc::new(MockBackend::new(
         Arc::new(tokenizer),
         "Hello! How can I help you today?",

@@ -141,21 +141,29 @@ fn retry_hf_delay(attempt: usize) {
     std::thread::sleep(delay);
 }
 
-fn load_hf_tokenizer(model: &str) -> tokenizers::Tokenizer {
-    for attempt in 0..HF_RETRY_DELAYS.len() {
-        match tokenizers::Tokenizer::from_pretrained(model, None) {
-            Ok(tokenizer) => return tokenizer,
-            Err(error) if is_retryable_hf_error(&error) && attempt + 1 < HF_RETRY_DELAYS.len() => {
-                retry_hf_delay(attempt);
-            }
-            Err(error) => panic!("failed to load tokenizer: {error}"),
-        }
+fn hf_token_from_env() -> Option<String> {
+    ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"]
+        .into_iter()
+        .find_map(|name| {
+            env::var(name)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn hf_api() -> hf_hub::api::sync::Api {
+    let mut builder = hf_hub::api::sync::ApiBuilder::from_env()
+        .with_progress(false)
+        .with_retries(3);
+    if let Some(token) = hf_token_from_env() {
+        builder = builder.with_token(Some(token));
     }
-    unreachable!("HF retry loop always returns or panics")
+    builder.build().expect("failed to create HF Hub API")
 }
 
 fn get_hf_model_file(model: &str, filename: &str) -> std::path::PathBuf {
-    let api = hf_hub::api::sync::Api::new().expect("failed to create HF Hub API");
+    let api = hf_api();
     let repo = api.model(model.to_string());
     for attempt in 0..HF_RETRY_DELAYS.len() {
         match repo.get(filename) {
@@ -167,6 +175,20 @@ fn get_hf_model_file(model: &str, filename: &str) -> std::path::PathBuf {
         }
     }
     unreachable!("HF retry loop always returns or panics")
+}
+
+fn load_tokenizer(model: &str) -> tokenizers::Tokenizer {
+    let tokenizer_path = if is_local_path(model) {
+        std::path::PathBuf::from(model).join("tokenizer.json")
+    } else {
+        get_hf_model_file(model, "tokenizer.json")
+    };
+    tokenizers::Tokenizer::from_file(&tokenizer_path).unwrap_or_else(|e| {
+        panic!(
+            "failed to load tokenizer from {}: {e}",
+            tokenizer_path.display()
+        )
+    })
 }
 
 fn load_chat_template(model: &str) -> String {
@@ -209,18 +231,7 @@ fn load_model_with_options(
 ) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
-    let tokenizer = if is_local_path(model) {
-        let tokenizer_path = std::path::Path::new(model).join("tokenizer.json");
-        tokenizers::Tokenizer::from_file(&tokenizer_path).unwrap_or_else(|e| {
-            panic!(
-                "failed to load tokenizer from {}: {e}",
-                tokenizer_path.display()
-            )
-        })
-    } else {
-        load_hf_tokenizer(model)
-    };
-
+    let tokenizer = load_tokenizer(model);
     let template_str = load_chat_template(model);
     let tool_call_format = tool_call_format_for_model(model, &template_str);
     let env = template::build_environment(template_str);

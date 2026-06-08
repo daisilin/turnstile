@@ -205,6 +205,7 @@ async fn regenerate_turn(
         &request,
         &fixture.input_tokens,
         &generate_body,
+        settings,
     )
     .map_err(|e| format!("[{case}/{name}] building expected response: {e}"))?;
 

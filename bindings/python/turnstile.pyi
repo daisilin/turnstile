@@ -101,6 +101,7 @@ class Proxy:
         return_routed_experts: bool = False,
         sglang_group_cache_namespace: bool = False,
         multimodal_training_payload: str = "raw_and_processed_image_data",
+        response_parser: str = "qwen_permissive",
     ) -> None:
         """Create a new proxy instance. Loads the tokenizer but does not start serving.
 
@@ -116,6 +117,8 @@ class Proxy:
             multimodal_training_payload: One of ``"raw_image_data_only"``,
                 ``"processed_image_data_only"``, or
                 ``"raw_and_processed_image_data"``.
+            response_parser: One of ``"qwen_permissive"`` or
+                ``"qwen_sglang"``.
         """
         ...
 

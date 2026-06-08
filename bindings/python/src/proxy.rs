@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use turnstile_core::{MultimodalTrainingPayloadMode, ServerConfig, ServerHandle};
+use turnstile_core::{MultimodalTrainingPayloadMode, ResponseParser, ServerConfig, ServerHandle};
 
 use crate::{TrainingImage, TrainingProcessedImage, TrainingSequence};
 
@@ -17,7 +17,7 @@ pub struct Proxy {
 #[pymethods]
 impl Proxy {
     #[new]
-    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload="raw_and_processed_image_data"))]
+    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload="raw_and_processed_image_data", response_parser="qwen_permissive"))]
     fn new(
         py: Python<'_>,
         backend_url: String,
@@ -26,6 +26,7 @@ impl Proxy {
         return_routed_experts: bool,
         sglang_group_cache_namespace: bool,
         multimodal_training_payload: &str,
+        response_parser: &str,
     ) -> PyResult<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -42,6 +43,8 @@ impl Proxy {
                 multimodal_training_payload,
             )
             .map_err(PyRuntimeError::new_err)?,
+            response_parser: ResponseParser::from_str(response_parser)
+                .map_err(PyRuntimeError::new_err)?,
         };
 
         let handle = py.allow_threads(|| ServerHandle::new(config));

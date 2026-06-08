@@ -27,7 +27,7 @@
       {
         "role": "tool",
         "tool_call_id": "call_1",
-        "content": "72\u00b0F and sunny"
+        "content": "72°F and sunny"
       },
       {
         "role": "user",
@@ -71,7 +71,8 @@
               "function": {
                 "name": "get_weather",
                 "arguments": "{\"location\":\"New York City\"}"
-              }
+              },
+              "index": 0
             }
           ]
         },

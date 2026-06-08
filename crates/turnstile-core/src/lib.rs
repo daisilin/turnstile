@@ -41,6 +41,7 @@ pub use error::AppError;
 pub use groups::GroupMetadata;
 pub use server::{ServerConfig, ServerHandle};
 pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams, SglangFinishReason};
+pub use tool_calls::ResponseParser;
 pub use training::MultimodalTrainingPayloadMode;
 
 fn backend_url_from_env() -> String {
@@ -78,6 +79,16 @@ fn sglang_group_cache_namespace_from_env() -> bool {
     env_flag("TURNSTILE_SGLANG_GROUP_CACHE_NAMESPACE")
 }
 
+fn response_parser_from_env() -> ResponseParser {
+    env::var("TURNSTILE_RESPONSE_PARSER")
+        .map(|value| {
+            value
+                .parse()
+                .unwrap_or_else(|e: String| panic!("TURNSTILE_RESPONSE_PARSER: {e}"))
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Debug)]
 struct GroupId(String);
 
@@ -106,7 +117,8 @@ pub(crate) struct AppState {
     pub(crate) image_store: Arc<image_store::ImageStore>,
     pub(crate) processor: Option<Arc<processor::MultimodalProcessor>>,
     pub(crate) backend: Arc<dyn backend::Backend>,
-    pub(crate) tool_call_format: output::ToolCallFormat,
+    pub(crate) model_chat_format: output::ModelChatFormat,
+    pub(crate) response_parser: ResponseParser,
     pub(crate) return_routed_experts: bool,
     pub(crate) multimodal_training_payload: training::MultimodalTrainingPayloadMode,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
@@ -207,33 +219,34 @@ fn load_chat_template(model: &str) -> String {
         .to_string()
 }
 
-fn tool_call_format_for_model(model: &str, template: &str) -> output::ToolCallFormat {
+fn model_chat_format_for_model(model: &str, template: &str) -> output::ModelChatFormat {
     // Detect Qwen3 thinking models from the template, not just the model name:
     // Qwen3-VL contains "qwen3" but does not use the text Qwen3
     // reasoning_content / <think>...</think> template contract.
     let has_thinking = template.contains("message.reasoning_content is string")
         && template.contains("content.split('</think>')");
     if model.to_ascii_lowercase().contains("qwen3") && has_thinking {
-        output::ToolCallFormat::Qwen3ToolCall
+        output::ModelChatFormat::Qwen3
     } else {
-        output::ToolCallFormat::QwenToolCall
+        output::ModelChatFormat::Qwen
     }
 }
 
 fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
-    load_model_with_options(model, backend, false)
+    load_model_with_options(model, backend, false, ResponseParser::default())
 }
 
 fn load_model_with_options(
     model: &str,
     backend: Arc<dyn backend::Backend>,
     return_routed_experts: bool,
+    response_parser: ResponseParser,
 ) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
 
     let tokenizer = load_tokenizer(model);
     let template_str = load_chat_template(model);
-    let tool_call_format = tool_call_format_for_model(model, &template_str);
+    let model_chat_format = model_chat_format_for_model(model, &template_str);
     let env = template::build_environment(template_str);
     let processor = processor::MultimodalProcessor::try_load(model)
         .unwrap_or_else(|e| panic!("failed to load multimodal processor for {model}: {e}"));
@@ -251,7 +264,8 @@ fn load_model_with_options(
         image_store: Arc::new(image_store::ImageStore::default()),
         processor,
         backend,
-        tool_call_format,
+        model_chat_format,
+        response_parser,
         return_routed_experts,
         multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
         request_log_path: req_log_path,
@@ -335,6 +349,7 @@ pub async fn serve() {
         return_routed_experts: return_routed_experts_from_env(),
         sglang_group_cache_namespace: sglang_group_cache_namespace_from_env(),
         multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
+        response_parser: response_parser_from_env(),
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;
@@ -371,7 +386,7 @@ mod tests {
         tokenizer: Arc<tokenizers::Tokenizer>,
         chat_template: Arc<minijinja::Environment<'static>>,
         processor: Option<Arc<processor::MultimodalProcessor>>,
-        tool_call_format: output::ToolCallFormat,
+        model_chat_format: output::ModelChatFormat,
     }
 
     static MODEL_COMPONENTS: OnceLock<Mutex<HashMap<String, CachedModelComponents>>> =
@@ -389,7 +404,7 @@ mod tests {
             tokenizer: state.tokenizer,
             chat_template: state.chat_template,
             processor: state.processor,
-            tool_call_format: state.tool_call_format,
+            model_chat_format: state.model_chat_format,
         };
         cache.insert(model.to_string(), components.clone());
         components
@@ -409,7 +424,8 @@ mod tests {
             image_store: Arc::new(image_store::ImageStore::default()),
             processor: components.processor,
             backend,
-            tool_call_format: components.tool_call_format,
+            model_chat_format: components.model_chat_format,
+            response_parser: ResponseParser::default(),
             return_routed_experts,
             multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
             request_log_path: request_log_path(),
@@ -463,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_call_format_detection_uses_model_and_template() {
+    fn model_chat_format_detection_uses_model_and_template() {
         let qwen3_thinking_template =
             "message.reasoning_content is string ... content.split('</think>')";
         let qwen_vl_template = "qwen vl template without text thinking markers";
@@ -471,28 +487,28 @@ mod tests {
             (
                 "Qwen/Qwen2.5-0.5B-Instruct",
                 qwen3_thinking_template,
-                ToolCallFormat::QwenToolCall,
+                ModelChatFormat::Qwen,
             ),
             (
                 "Qwen/Qwen3-0.6B",
                 qwen3_thinking_template,
-                ToolCallFormat::Qwen3ToolCall,
+                ModelChatFormat::Qwen3,
             ),
             (
                 "Qwen/Qwen3-VL-2B-Instruct",
                 qwen_vl_template,
-                ToolCallFormat::QwenToolCall,
+                ModelChatFormat::Qwen,
             ),
             (
                 "Other/ThinkingModel",
                 qwen3_thinking_template,
-                ToolCallFormat::QwenToolCall,
+                ModelChatFormat::Qwen,
             ),
         ];
 
         for (model, template, expected) in cases {
             assert_eq!(
-                tool_call_format_for_model(model, template),
+                model_chat_format_for_model(model, template),
                 expected,
                 "{model} should map to {expected:?}"
             );
@@ -620,7 +636,7 @@ mod tests {
                 "content": "72°F and sunny"
             }),
         ];
-        chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+        chat::prepare_messages_for_template(&mut messages, ModelChatFormat::Qwen);
 
         let tmpl = state.chat_template.get_template("chat").unwrap();
         let prompt = tmpl
@@ -658,7 +674,7 @@ mod tests {
         let state = load_test_model(MODEL);
         let mut messages =
             vec![serde_json::json!({"role": "user", "content": "What's the weather?"})];
-        chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+        chat::prepare_messages_for_template(&mut messages, ModelChatFormat::Qwen);
 
         let tools = serde_json::json!([{
             "type": "function",
@@ -767,7 +783,7 @@ mod tests {
         assert_eq!(func["strict"], false);
     }
 
-    use crate::output::ToolCallFormat;
+    use crate::output::ModelChatFormat;
 
     struct ExpectedBackendCall {
         label: String,
@@ -980,6 +996,7 @@ mod tests {
                 settings.return_routed_experts,
             );
             state.multimodal_training_payload = settings.multimodal_training_payload;
+            state.response_parser = settings.response_parser;
             let case_has_images = turns
                 .iter()
                 .any(|turn| !fixture_support::image_data_for_chat(&turn.request).is_empty());
@@ -1207,7 +1224,7 @@ mod tests {
                 "content": "65°F"
             }),
         ];
-        chat::prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+        chat::prepare_messages_for_template(&mut messages, ModelChatFormat::Qwen);
 
         let tmpl = state.chat_template.get_template("chat").unwrap();
         let prompt = tmpl

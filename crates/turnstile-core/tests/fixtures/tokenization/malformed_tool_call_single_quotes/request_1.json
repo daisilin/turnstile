@@ -44,7 +44,8 @@
               "function": {
                 "name": "parse_failure",
                 "arguments": "{\"name\": \"bash\", \"arguments\": {\"command\": 'echo hello world'}}"
-              }
+              },
+              "index": 0
             }
           ]
         },

@@ -70,7 +70,8 @@
               "function": {
                 "name": "bash",
                 "arguments": "{\"command\":\"cd /workspace && python -m pytest tests/test_parser.py -v\"}"
-              }
+              },
+              "index": 0
             }
           ],
           "role": "assistant"

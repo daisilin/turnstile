@@ -1,0 +1,227 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen_sglang_tool_call_text_no_tools-1",
+    "object": "chat.completion",
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>"
+        },
+        "finish_reason": "stop",
+        "matched_stop": "<|im_end|>"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 30,
+      "total_tokens": 54,
+      "completion_tokens": 24
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    9707,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>",
+    "output_ids": [
+      151657,
+      198,
+      4913,
+      606,
+      788,
+      330,
+      718,
+      497,
+      330,
+      16370,
+      788,
+      5212,
+      64,
+      788,
+      220,
+      16,
+      11,
+      330,
+      65,
+      788,
+      220,
+      17,
+      11248,
+      151658
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-qwen_sglang_tool_call_text_no_tools-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 30,
+      "completion_tokens": 24,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          151657,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          4913,
+          null
+        ],
+        [
+          -0.1,
+          606,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          330,
+          null
+        ],
+        [
+          -0.1,
+          718,
+          null
+        ],
+        [
+          -0.1,
+          497,
+          null
+        ],
+        [
+          -0.1,
+          330,
+          null
+        ],
+        [
+          -0.1,
+          16370,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          5212,
+          null
+        ],
+        [
+          -0.1,
+          64,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          16,
+          null
+        ],
+        [
+          -0.1,
+          11,
+          null
+        ],
+        [
+          -0.1,
+          330,
+          null
+        ],
+        [
+          -0.1,
+          65,
+          null
+        ],
+        [
+          -0.1,
+          788,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          17,
+          null
+        ],
+        [
+          -0.1,
+          11248,
+          null
+        ],
+        [
+          -0.1,
+          151658,
+          null
+        ]
+      ]
+    }
+  }
+}

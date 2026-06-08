@@ -47,7 +47,8 @@
               "function": {
                 "name": "add",
                 "arguments": "{\"a\":1,\"b\":2}"
-              }
+              },
+              "index": 0
             }
           ]
         },

@@ -132,7 +132,8 @@ sglang-compatible tool JSON used only when rendering.
 
 `chat::prepare_stateful_input()` asks
 `ConversationStore::find_longest_prefix()` for the longest stored normalized
-message prefix with the same group id, model, raw tools, and `ToolCallFormat`.
+message prefix with the same group id, model, raw tools, `ModelChatFormat`, and
+`ResponseParser`.
 `NormalizedChatMessages::starts_with()` applies replay-prefix semantics. Most
 messages must match exactly. Assistant messages with non-empty generated content
 match on role, name, refusal, and content; echoed structured `tool_calls` do not

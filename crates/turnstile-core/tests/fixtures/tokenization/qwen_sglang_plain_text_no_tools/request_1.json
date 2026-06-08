@@ -1,0 +1,143 @@
+{
+  "request": {
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen_sglang_plain_text_no_tools-1",
+    "object": "chat.completion",
+    "created": 1700000000,
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello! How can I assist you today?"
+        },
+        "finish_reason": "stop",
+        "matched_stop": "<|im_end|>"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 30,
+      "total_tokens": 40,
+      "completion_tokens": 10
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    1207,
+    16948,
+    11,
+    3465,
+    553,
+    54364,
+    14817,
+    13,
+    1446,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    9707,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "Hello! How can I assist you today?",
+    "output_ids": [
+      9707,
+      0,
+      2585,
+      646,
+      358,
+      7789,
+      498,
+      3351,
+      30,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-qwen_sglang_plain_text_no_tools-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 30,
+      "completion_tokens": 10,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          9707,
+          null
+        ],
+        [
+          -0.1,
+          0,
+          null
+        ],
+        [
+          -0.1,
+          2585,
+          null
+        ],
+        [
+          -0.1,
+          646,
+          null
+        ],
+        [
+          -0.1,
+          358,
+          null
+        ],
+        [
+          -0.1,
+          7789,
+          null
+        ],
+        [
+          -0.1,
+          498,
+          null
+        ],
+        [
+          -0.1,
+          3351,
+          null
+        ],
+        [
+          -0.1,
+          30,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

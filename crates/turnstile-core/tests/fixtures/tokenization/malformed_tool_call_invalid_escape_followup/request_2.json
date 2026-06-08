@@ -62,7 +62,8 @@
               "function": {
                 "name": "bash",
                 "arguments": "{\"command\":\"ls\"}"
-              }
+              },
+              "index": 0
             }
           ]
         },

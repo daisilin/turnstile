@@ -180,6 +180,17 @@ def test_multimodal_payload_constructor_arg(mock_backend_url):
     p.stop()
 
 
+def test_response_parser_constructor_arg(mock_backend_url):
+    p = turnstile.Proxy(
+        backend_url=mock_backend_url,
+        model=MODEL,
+        response_parser="qwen_sglang",
+    )
+    p.start()
+    assert p.addr is not None
+    p.stop()
+
+
 def test_context_manager_handles_image_chat_completion(mock_backend, monkeypatch):
     install_fake_multimodal_processor(monkeypatch)
 
@@ -222,4 +233,13 @@ def test_invalid_multimodal_payload_constructor_arg(mock_backend_url):
             backend_url=mock_backend_url,
             model=MODEL,
             multimodal_training_payload="processed_tensors",
+        )
+
+
+def test_invalid_response_parser_constructor_arg(mock_backend_url):
+    with pytest.raises(RuntimeError, match="invalid response parser"):
+        turnstile.Proxy(
+            backend_url=mock_backend_url,
+            model=MODEL,
+            response_parser="strict",
         )

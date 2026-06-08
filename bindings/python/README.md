@@ -26,3 +26,6 @@ with turnstile.Proxy(backend_url="http://localhost:30000", model="Qwen/Qwen2.5-0
     # proxy.addr has the bound host:port
     sequences = proxy.get_training_sequences("group-1")
 ```
+
+Pass `response_parser="qwen_sglang"` to match SGLang's Qwen non-stream
+response parser. The default is `response_parser="qwen_permissive"`.

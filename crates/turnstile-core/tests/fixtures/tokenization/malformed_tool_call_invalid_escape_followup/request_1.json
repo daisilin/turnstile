@@ -44,7 +44,8 @@
               "function": {
                 "name": "parse_failure",
                 "arguments": "{\"name\": \"bash\", \"arguments\": {\"command\": \"sed -i 's/^    return paragraph/c\\        paragraph = self._add_paragraph()\\n        return paragraph' file.py\"}}"
-              }
+              },
+              "index": 0
             }
           ]
         },

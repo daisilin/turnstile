@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{self, Backend};
 use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
 use crate::error::AppError;
-use crate::output::parse_tool_calls;
+use crate::output::{ResponseParseContext, parse_tool_calls};
 use crate::routed_experts;
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{chat, load_model, training};
@@ -50,6 +50,7 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
 pub struct FixtureSettings {
     pub return_routed_experts: bool,
     pub multimodal_training_payload: training::MultimodalTrainingPayloadMode,
+    pub response_parser: crate::ResponseParser,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -412,6 +413,7 @@ pub fn expected_response(
     req: &CreateChatCompletionRequest,
     input_tokens: &[u32],
     sglang_response: &GenerateResponse,
+    settings: FixtureSettings,
 ) -> Result<serde_json::Value, String> {
     let state = load_model(&req.model, noop_backend());
     let output_tokens = &sglang_response.output_ids;
@@ -424,17 +426,32 @@ pub fn expected_response(
         .finish_reason
         .as_ref()
         .and_then(chat::sglang_finish_reason_override);
-    serde_json::to_value(chat::build_response_at(
-        response_id(case, number),
-        &req.model,
-        FIXTURE_CREATED,
-        &text,
-        input_tokens.len() as u32,
-        output_tokens.len() as u32,
-        state.tool_call_format,
-        true,
-        finish_reason_override,
-    ))
+    let matched_stop = if settings.response_parser == crate::ResponseParser::QwenSglang {
+        sglang_response
+            .meta_info
+            .finish_reason
+            .as_ref()
+            .and_then(chat::sglang_matched_stop)
+    } else {
+        None
+    };
+    chat::non_stream_response_value(
+        chat::build_response_at(
+            response_id(case, number),
+            &req.model,
+            FIXTURE_CREATED,
+            &text,
+            input_tokens.len() as u32,
+            output_tokens.len() as u32,
+            state.model_chat_format,
+            settings.response_parser,
+            req.tools.as_deref(),
+            req.tool_choice.as_ref(),
+            true,
+            finish_reason_override,
+        ),
+        matched_stop.as_ref(),
+    )
     .map_err(|e| format!("response serialization error: {e}"))
 }
 
@@ -501,7 +518,17 @@ fn training_sequences_for_fixtures(
         let output_logprobs = output_logprobs_for_response(&response);
         let output_text = decode_tokens(&request.model, &response.output_ids, true)
             .unwrap_or_else(|e| panic!("fixture output should decode: {e}"));
-        let mut parsed_output = parse_tool_calls(&output_text, state.tool_call_format, true);
+        let mut parsed_output = parse_tool_calls(
+            &output_text,
+            ResponseParseContext {
+                response_parser: settings.response_parser,
+                model_chat_format: state.model_chat_format,
+                tools: request.tools.as_deref(),
+                tool_choice: request.tool_choice.as_ref(),
+                history_tool_calls_count: 0,
+                seeded: true,
+            },
+        );
         let finish_reason_override = response
             .meta_info
             .finish_reason
@@ -518,7 +545,8 @@ fn training_sequences_for_fixtures(
             group_id: FIXTURE_GROUP_ID.to_string(),
             model: request.model.clone(),
             tools: tools.clone(),
-            tool_call_format: state.tool_call_format,
+            model_chat_format: state.model_chat_format,
+            response_parser: settings.response_parser,
         };
         let turn = |input_messages, input_tokens| CompletedConversationTurn {
             input_messages,
@@ -542,7 +570,8 @@ fn training_sequences_for_fixtures(
             FIXTURE_GROUP_ID,
             &request.model,
             tools.as_ref(),
-            state.tool_call_format,
+            state.model_chat_format,
+            settings.response_parser,
             &messages,
         );
 

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 use crate::{
-    AppError, AppState, MultimodalTrainingPayloadMode, backend, groups, load_model_with_options,
-    router, training,
+    AppError, AppState, MultimodalTrainingPayloadMode, ResponseParser, backend, groups,
+    load_model_with_options, router, training,
 };
 
 #[derive(Default)]
@@ -16,6 +16,7 @@ pub struct ServerConfig {
     pub return_routed_experts: bool,
     pub sglang_group_cache_namespace: bool,
     pub multimodal_training_payload: MultimodalTrainingPayloadMode,
+    pub response_parser: ResponseParser,
 }
 
 pub struct ServerHandle {
@@ -37,8 +38,12 @@ impl ServerHandle {
     }
 
     pub fn with_backend(config: ServerConfig, backend: Arc<dyn backend::Backend>) -> Self {
-        let mut state =
-            load_model_with_options(&config.model, backend, config.return_routed_experts);
+        let mut state = load_model_with_options(
+            &config.model,
+            backend,
+            config.return_routed_experts,
+            config.response_parser,
+        );
         state.multimodal_training_payload = config.multimodal_training_payload;
         Self {
             state,

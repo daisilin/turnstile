@@ -47,7 +47,8 @@
               "function": {
                 "name": "bash",
                 "arguments": "{\"command\":\"find /workspace -name test_*.py -type f\"}"
-              }
+              },
+              "index": 0
             }
           ],
           "role": "assistant"

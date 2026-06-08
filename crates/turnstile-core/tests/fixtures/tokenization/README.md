@@ -50,7 +50,8 @@ offset is the start of the turn in the flattened training sequence.
 
 ```
 {
-  "return_routed_experts": true
+  "return_routed_experts": true,
+  "response_parser": "qwen_sglang"
 }
 ```
 
@@ -59,6 +60,12 @@ When `return_routed_experts` is true, the regenerator sends
 `meta_info.routed_experts` string inside `sglang_response`. The fixture replay
 test also starts Turnstile with routed-expert capture enabled for that case and
 expects the recorded routed experts in `training.json`.
+
+`response_parser` defaults to `qwen_permissive`, which preserves Turnstile's
+legacy liberal Qwen parser. Set it to `qwen_sglang` for cases whose expected
+responses are generated from SGLang's Qwen non-stream response parser. A fixture
+case has one parser mode for all requests because parsed assistant output is
+also the conversation replay and training representation.
 
 After all requests in a case finish, the test calls
 `/group/<case>/v1/training/sequences` and compares the body to `training.json`.

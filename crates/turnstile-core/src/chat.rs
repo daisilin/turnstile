@@ -3,9 +3,10 @@ use async_openai::types::chat::{
     ChatCompletionMessageToolCallChunk, ChatCompletionMessageToolCalls,
     ChatCompletionRequestMessage, ChatCompletionRequestUserMessage,
     ChatCompletionRequestUserMessageContent, ChatCompletionResponseMessage,
-    ChatCompletionStreamResponseDelta, CompletionUsage, CreateChatCompletionRequest,
-    CreateChatCompletionResponse, CreateChatCompletionStreamResponse, FinishReason, FunctionCall,
-    FunctionCallStream, FunctionType, Role, StopConfiguration,
+    ChatCompletionStreamResponseDelta, ChatCompletionToolChoiceOption, ChatCompletionTools,
+    CompletionUsage, CreateChatCompletionRequest, CreateChatCompletionResponse,
+    CreateChatCompletionStreamResponse, FinishReason, FunctionCall, FunctionCallStream,
+    FunctionType, Role, StopConfiguration, ToolChoiceOptions,
 };
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -21,12 +22,12 @@ use crate::conversation::{
 };
 use crate::error::AppError;
 use crate::normalized::{NormalizedChatMessages, NormalizedRole};
-use crate::output::{ToolCallFormat, parse_tool_calls};
+use crate::output::{ModelChatFormat, ResponseParseContext, parse_tool_calls};
 use crate::processor::ProcessedMultimodalData;
 use crate::routed_experts::RoutedExperts;
 use crate::sglang::{GenerateRequest, SamplingParams, SglangFinishReason};
 use crate::tool_calls::ParsedOutput;
-use crate::{AppState, GroupId, routed_experts};
+use crate::{AppState, GroupId, ResponseParser, routed_experts};
 
 #[derive(Serialize)]
 struct RequestLogEntry {
@@ -68,12 +69,12 @@ async fn write_request_log(path: &std::path::Path, entry: &RequestLogEntry) {
 // HF chat templates expect tool_call arguments as a JSON object, not the string that OpenAI uses.
 pub(crate) fn prepare_messages_for_template(
     messages: &mut [serde_json::Value],
-    tool_call_format: ToolCallFormat,
+    model_chat_format: ModelChatFormat,
 ) {
     for msg in messages {
         flatten_content_parts(msg);
 
-        normalize_empty_thinking_tool_call(msg, tool_call_format);
+        normalize_empty_thinking_tool_call(msg, model_chat_format);
 
         let tool_calls = match msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
             Some(arr) if !arr.is_empty() => arr,
@@ -95,9 +96,9 @@ pub(crate) fn prepare_messages_for_template(
 
 fn normalize_empty_thinking_tool_call(
     msg: &mut serde_json::Value,
-    tool_call_format: ToolCallFormat,
+    model_chat_format: ModelChatFormat,
 ) {
-    if tool_call_format != ToolCallFormat::Qwen3ToolCall {
+    if model_chat_format != ModelChatFormat::Qwen3 {
         return;
     }
     if msg.get("role").and_then(|v| v.as_str()) != Some("assistant") {
@@ -190,6 +191,7 @@ struct BackendResult {
     routed_experts: Option<RoutedExperts>,
     weight_version: Option<String>,
     finish_reason_override: Option<FinishReason>,
+    matched_stop: Option<serde_json::Value>,
     output_resumable: bool,
     output_needs_assistant_close: bool,
     rendered_prompt: String,
@@ -199,6 +201,14 @@ struct BackendResult {
 pub(crate) fn sglang_finish_reason_override(reason: &SglangFinishReason) -> Option<FinishReason> {
     if reason.is_length() {
         Some(FinishReason::Length)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn sglang_matched_stop(reason: &SglangFinishReason) -> Option<serde_json::Value> {
+    if reason.kind == "stop" {
+        reason.matched.clone()
     } else {
         None
     }
@@ -236,10 +246,10 @@ impl Drop for BackendAbortOnDrop {
 
 fn messages_for_template(
     messages: &NormalizedChatMessages,
-    tool_call_format: ToolCallFormat,
+    model_chat_format: ModelChatFormat,
 ) -> Result<Vec<serde_json::Value>, AppError> {
     let mut values = messages.to_model_input_values();
-    prepare_messages_for_template(&mut values, tool_call_format);
+    prepare_messages_for_template(&mut values, model_chat_format);
     Ok(values)
 }
 
@@ -266,6 +276,14 @@ pub(crate) fn normalize_request_for_matching(
 fn tools_for_template(
     req: &CreateChatCompletionRequest,
 ) -> Result<Option<serde_json::Value>, AppError> {
+    if matches!(
+        req.tool_choice,
+        Some(ChatCompletionToolChoiceOption::Mode(
+            ToolChoiceOptions::None
+        ))
+    ) {
+        return Ok(None);
+    }
     let mut tools = req
         .tools
         .as_ref()
@@ -301,7 +319,7 @@ fn render_chat_template(
     tools: Option<&serde_json::Value>,
     add_generation_prompt: bool,
 ) -> Result<String, AppError> {
-    let messages = messages_for_template(messages, state.tool_call_format)?;
+    let messages = messages_for_template(messages, state.model_chat_format)?;
     let tmpl = state
         .chat_template
         .get_template("chat")
@@ -656,7 +674,8 @@ fn prepare_stateful_input(
             &group_id.0,
             &req.model,
             match_tools,
-            state.tool_call_format,
+            state.model_chat_format,
+            state.response_parser,
             &all_input_messages,
         )
     };
@@ -674,7 +693,8 @@ fn prepare_stateful_input(
                 group_id: group_id.0.clone(),
                 model: req.model.clone(),
                 tools: match_tools.cloned(),
-                tool_call_format: state.tool_call_format,
+                model_chat_format: state.model_chat_format,
+                response_parser: state.response_parser,
                 all_input_messages,
                 input_messages: suffix_messages,
                 input_tokens: Vec::new(),
@@ -710,7 +730,8 @@ fn prepare_stateful_input(
             group_id: group_id.0.clone(),
             model: req.model.clone(),
             tools: match_tools.cloned(),
-            tool_call_format: state.tool_call_format,
+            model_chat_format: state.model_chat_format,
+            response_parser: state.response_parser,
             all_input_messages,
             input_messages: suffix_messages,
             input_tokens: suffix_tokens,
@@ -728,7 +749,8 @@ fn prepare_stateful_input(
         group_id: group_id.0.clone(),
         model: req.model.clone(),
         tools: match_tools.cloned(),
-        tool_call_format: state.tool_call_format,
+        model_chat_format: state.model_chat_format,
+        response_parser: state.response_parser,
         all_input_messages: all_input_messages.clone(),
         input_messages: all_input_messages,
         input_tokens: input_ids.clone(),
@@ -833,6 +855,15 @@ async fn call_backend(
         .finish_reason
         .as_ref()
         .and_then(sglang_finish_reason_override);
+    let matched_stop = if state.response_parser == ResponseParser::QwenSglang {
+        gen_data
+            .meta_info
+            .finish_reason
+            .as_ref()
+            .and_then(sglang_matched_stop)
+    } else {
+        None
+    };
     let output_resumable = true;
     let output_needs_assistant_close =
         matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
@@ -874,6 +905,7 @@ async fn call_backend(
         routed_experts,
         weight_version,
         finish_reason_override,
+        matched_stop,
         output_resumable,
         output_needs_assistant_close,
         rendered_prompt,
@@ -900,7 +932,8 @@ fn record_conversation_turn(
         group_id: pending.group_id.clone(),
         model: pending.model.clone(),
         tools: pending.tools.clone(),
-        tool_call_format: pending.tool_call_format,
+        model_chat_format: pending.model_chat_format,
+        response_parser: pending.response_parser,
     };
     let turn = |input_messages: NormalizedChatMessages,
                 input_tokens: Vec<u32>,
@@ -993,11 +1026,25 @@ pub(crate) fn build_response_at(
     text: &str,
     prompt_tokens: u32,
     completion_tokens: u32,
-    tool_call_format: ToolCallFormat,
+    model_chat_format: ModelChatFormat,
+    response_parser: ResponseParser,
+    tools: Option<&[ChatCompletionTools]>,
+    tool_choice: Option<&ChatCompletionToolChoiceOption>,
     seeded: bool,
     finish_reason_override: Option<FinishReason>,
 ) -> CreateChatCompletionResponse {
-    let mut parsed = parse_tool_calls(text, tool_call_format, seeded);
+    let mut parsed = parse_tool_calls(
+        text,
+        ResponseParseContext {
+            response_parser,
+            model_chat_format,
+            tools,
+            tool_choice,
+            history_tool_calls_count: 0,
+            seeded,
+        },
+    );
+    let force_empty_tool_calls = parsed.force_empty_tool_calls;
     if let Some(finish_reason) = finish_reason_override {
         parsed.finish_reason = finish_reason;
     }
@@ -1009,6 +1056,7 @@ pub(crate) fn build_response_at(
         prompt_tokens,
         completion_tokens,
         &chunks,
+        force_empty_tool_calls,
     )
 }
 
@@ -1019,6 +1067,7 @@ struct CompletionResult {
     prompt_tokens: u32,
     completion_tokens: u32,
     parsed_output: ParsedOutput,
+    matched_stop: Option<serde_json::Value>,
 }
 
 #[allow(deprecated)]
@@ -1053,7 +1102,17 @@ async fn complete(
         .tokenizer
         .decode(&result.output_ids, true)
         .map_err(|e| AppError::Internal(format!("decode error: {e}")))?;
-    let mut parsed_output = parse_tool_calls(&output_text, state.tool_call_format, seeded);
+    let mut parsed_output = parse_tool_calls(
+        &output_text,
+        ResponseParseContext {
+            response_parser: state.response_parser,
+            model_chat_format: state.model_chat_format,
+            tools: req.tools.as_deref(),
+            tool_choice: req.tool_choice.as_ref(),
+            history_tool_calls_count: 0,
+            seeded,
+        },
+    );
     if let Some(finish_reason) = result.finish_reason_override {
         parsed_output.finish_reason = finish_reason;
     }
@@ -1093,6 +1152,7 @@ async fn complete(
         prompt_tokens,
         completion_tokens: output_token_count as u32,
         parsed_output,
+        matched_stop: result.matched_stop,
     })
 }
 
@@ -1105,8 +1165,11 @@ fn format_non_stream(cr: CompletionResult) -> Response {
         cr.prompt_tokens,
         cr.completion_tokens,
         &chunks,
+        cr.parsed_output.force_empty_tool_calls,
     );
-    Json(response).into_response()
+    let response_value = non_stream_response_value(response, cr.matched_stop.as_ref())
+        .expect("chat completion response should serialize");
+    Json(response_value).into_response()
 }
 
 fn format_stream(cr: CompletionResult) -> Response {
@@ -1255,6 +1318,7 @@ fn accumulate_chunks(
     prompt_tokens: u32,
     completion_tokens: u32,
     chunks: &[CreateChatCompletionStreamResponse],
+    force_empty_tool_calls: bool,
 ) -> CreateChatCompletionResponse {
     let mut content: Option<String> = None;
     let mut tool_calls: Vec<ChatCompletionMessageToolCalls> = Vec::new();
@@ -1292,6 +1356,20 @@ fn accumulate_chunks(
         }
     }
 
+    let message_tool_calls = if tool_calls.is_empty()
+        && (finish_reason == FinishReason::ToolCalls || force_empty_tool_calls)
+    {
+        // Match SGLang's non-streaming response shape for malformed tool-call
+        // blocks: the empty list records that tool-call syntax was detected but
+        // no valid calls were parsed. Keep it even when a length stop overrides
+        // the parser's tool-call finish reason.
+        Some(Vec::new())
+    } else if tool_calls.is_empty() {
+        None
+    } else {
+        Some(tool_calls)
+    };
+
     CreateChatCompletionResponse {
         id: id.to_string(),
         object: "chat.completion".to_string(),
@@ -1303,11 +1381,7 @@ fn accumulate_chunks(
                 role: Role::Assistant,
                 content,
                 refusal: None,
-                tool_calls: if tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(tool_calls)
-                },
+                tool_calls: message_tool_calls,
                 annotations: None,
                 function_call: None,
                 audio: None,
@@ -1323,6 +1397,76 @@ fn accumulate_chunks(
         }),
         service_tier: None,
         system_fingerprint: None,
+    }
+}
+
+pub(crate) fn non_stream_response_value(
+    response: CreateChatCompletionResponse,
+    matched_stop: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let mut value = serde_json::to_value(response)?;
+    add_sglang_non_stream_tool_call_indices(&mut value);
+    add_sglang_matched_stop(&mut value, matched_stop);
+    Ok(value)
+}
+
+fn add_sglang_matched_stop(
+    response: &mut serde_json::Value,
+    matched_stop: Option<&serde_json::Value>,
+) {
+    let Some(matched_stop) = matched_stop else {
+        return;
+    };
+    let Some(choices) = response
+        .get_mut("choices")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+
+    for choice in choices {
+        if choice
+            .get("finish_reason")
+            .and_then(serde_json::Value::as_str)
+            != Some("stop")
+        {
+            continue;
+        }
+        let Some(choice) = choice.as_object_mut() else {
+            continue;
+        };
+        choice.insert("matched_stop".to_string(), matched_stop.clone());
+    }
+}
+
+fn add_sglang_non_stream_tool_call_indices(response: &mut serde_json::Value) {
+    let Some(choices) = response
+        .get_mut("choices")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+
+    for choice in choices {
+        let Some(tool_calls) = choice
+            .get_mut("message")
+            .and_then(|message| message.get_mut("tool_calls"))
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            continue;
+        };
+
+        for tool_call in tool_calls {
+            let Some(tool_call) = tool_call.as_object_mut() else {
+                continue;
+            };
+            // SGLang includes an index field on non-streaming tool calls even
+            // though the OpenAI Rust response type only models it on streamed
+            // tool-call chunks. SGLang's non-streaming field is always 0, so add
+            // it at the JSON boundary to keep fixture parity without replacing
+            // the upstream request/response structs throughout the codebase.
+            tool_call.insert("index".to_string(), serde_json::json!(0));
+        }
     }
 }
 
@@ -1388,7 +1532,7 @@ mod tests {
             ]
         })];
 
-        prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+        prepare_messages_for_template(&mut messages, ModelChatFormat::Qwen);
 
         assert_eq!(messages[0]["content"], "hello world");
     }
@@ -1404,7 +1548,7 @@ mod tests {
             ]
         })];
 
-        prepare_messages_for_template(&mut messages, ToolCallFormat::QwenToolCall);
+        prepare_messages_for_template(&mut messages, ModelChatFormat::Qwen);
 
         assert_eq!(
             messages[0]["content"],

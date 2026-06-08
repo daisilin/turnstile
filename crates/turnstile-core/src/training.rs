@@ -373,9 +373,10 @@ pub(crate) async fn delete_training_sequences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ResponseParser;
     use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
     use crate::normalized::NormalizedChatMessages;
-    use crate::output::ToolCallFormat;
+    use crate::output::ModelChatFormat;
     use crate::processor::{
         ProcessedMultimodalData, ProcessedMultimodalPayload, QwenVlProcessedImageData,
     };
@@ -548,7 +549,8 @@ mod tests {
                 group_id: "g".into(),
                 model: "test".into(),
                 tools: None,
-                tool_call_format: ToolCallFormat::QwenToolCall,
+                model_chat_format: ModelChatFormat::Qwen,
+                response_parser: ResponseParser::default(),
             },
             CompletedConversationTurn {
                 input_messages: messages,
@@ -639,7 +641,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![1, 2],
             vec![],
@@ -651,7 +653,7 @@ mod tests {
             "b".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![4],
             vec![],
@@ -663,7 +665,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![7],
             vec![],
@@ -691,7 +693,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![1],
             vec![],
@@ -709,7 +711,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![1, 2, 3],
             vec![],
@@ -747,7 +749,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![serde_json::json!({"role": "user", "content": "prompt"})],
             vec![1],
             vec![serde_json::json!({"role": "assistant", "content": "first"})],
@@ -770,7 +772,8 @@ mod tests {
                 "a",
                 "test",
                 None,
-                ToolCallFormat::QwenToolCall,
+                ModelChatFormat::Qwen,
+                ResponseParser::default(),
                 &NormalizedChatMessages::from(vec![
                     serde_json::json!({"role": "user", "content": "prompt"}),
                     serde_json::json!({"role": "assistant", "content": "first"}),
@@ -813,7 +816,8 @@ mod tests {
                 group_id: "a".into(),
                 model: "test".into(),
                 tools: None,
-                tool_call_format: ToolCallFormat::QwenToolCall,
+                model_chat_format: ModelChatFormat::Qwen,
+                response_parser: ResponseParser::default(),
             },
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
@@ -843,7 +847,8 @@ mod tests {
                 group_id: "a".into(),
                 model: "test".into(),
                 tools: None,
-                tool_call_format: ToolCallFormat::QwenToolCall,
+                model_chat_format: ModelChatFormat::Qwen,
+                response_parser: ResponseParser::default(),
             },
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
@@ -889,7 +894,8 @@ mod tests {
                 group_id: "a".into(),
                 model: "test".into(),
                 tools: None,
-                tool_call_format: ToolCallFormat::QwenToolCall,
+                model_chat_format: ModelChatFormat::Qwen,
+                response_parser: ResponseParser::default(),
             },
             CompletedConversationTurn {
                 input_messages: NormalizedChatMessages::default(),
@@ -937,7 +943,7 @@ mod tests {
             "g".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![1, 2, 3],
             vec![],
@@ -949,7 +955,7 @@ mod tests {
             "g".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![10, 20, 30],
             vec![],
@@ -1014,7 +1020,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![1, 2],
             vec![],
@@ -1026,7 +1032,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![],
             vec![10, 20],
             vec![],
@@ -1047,7 +1053,7 @@ mod tests {
             "a".into(),
             "test".into(),
             None,
-            ToolCallFormat::QwenToolCall,
+            ModelChatFormat::Qwen,
             vec![serde_json::json!({"role": "user", "content": "prompt"})],
             vec![1],
             vec![serde_json::json!({"role": "assistant", "content": "different text"})],

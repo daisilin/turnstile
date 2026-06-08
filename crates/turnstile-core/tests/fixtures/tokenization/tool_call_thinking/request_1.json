@@ -48,7 +48,8 @@
               "function": {
                 "name": "bash",
                 "arguments": "{\"command\":\"cd /home/user/stringtools && python setup.py build && python setup.py install\"}"
-              }
+              },
+              "index": 0
             }
           ]
         },

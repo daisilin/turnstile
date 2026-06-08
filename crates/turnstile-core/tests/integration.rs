@@ -220,6 +220,7 @@ async fn start_server_with_routing(
         return_routed_experts,
         sglang_group_cache_namespace: false,
         multimodal_training_payload: turnstile_core::MultimodalTrainingPayloadMode::default(),
+        response_parser: Default::default(),
     };
     let mut handle = ServerHandle::with_backend(config, backend);
     let addr = handle.start().await;
@@ -316,6 +317,7 @@ async fn client_disconnect_aborts_inflight_backend_request() {
         return_routed_experts: false,
         sglang_group_cache_namespace: false,
         multimodal_training_payload: turnstile_core::MultimodalTrainingPayloadMode::default(),
+        response_parser: Default::default(),
     };
     let mut handle = ServerHandle::new(config);
     let addr = handle.start().await;

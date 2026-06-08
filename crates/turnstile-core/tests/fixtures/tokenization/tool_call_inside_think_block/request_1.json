@@ -48,7 +48,8 @@
               "function": {
                 "name": "get_weather",
                 "arguments": "{\"location\":\"Paris\"}"
-              }
+              },
+              "index": 0
             }
           ]
         },

@@ -135,6 +135,9 @@ fn generate_request_body(
         ));
     };
     if let Some(cache_namespace) = cache_namespace {
+        // SGLang wires /generate `extra_key` into scheduler prefix-cache matching
+        // starting in v0.5.11; earlier releases accept the field but do not
+        // isolate radix-cache entries. See https://github.com/sgl-project/sglang/pull/23300.
         object.insert(
             "extra_key".to_string(),
             serde_json::Value::String(cache_namespace.to_string()),

@@ -3,17 +3,31 @@ name: Publish Python Bindings
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
   publish:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Build manylinux wheel
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          HASH="${GITHUB_SHA:0:7}"
-          sed -i "s/^version = \".*\"/version = \"0.1.0+${HASH}\"/" bindings/python/pyproject.toml
+          COMMIT_SHA="$GITHUB_SHA"
+          VERSION_SUFFIX="${COMMIT_SHA:0:7}"
+
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            COMMIT_SHA="$PR_HEAD_SHA"
+            VERSION_SUFFIX="pr.${PR_NUMBER}.${COMMIT_SHA:0:7}"
+          fi
+
+          sed -i "s/^version = \".*\"/version = \"0.1.0+${VERSION_SUFFIX}\"/" bindings/python/pyproject.toml
           docker build -f bindings/python/Dockerfile --target wheel --output type=local,dest=wheels .
           shopt -s nullglob
           wheels=(wheels/*manylinux_2_28_x86_64.whl)

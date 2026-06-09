@@ -39,6 +39,7 @@ use tracing::{Instrument, Level};
 pub use backend::Backend;
 pub use error::AppError;
 pub use groups::GroupMetadata;
+pub use routed_experts::RoutedExpertsMode;
 pub use server::{ServerConfig, ServerHandle};
 pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams, SglangFinishReason};
 pub use tool_calls::ResponseParser;
@@ -73,6 +74,16 @@ fn env_flag(name: &str) -> bool {
 
 fn return_routed_experts_from_env() -> bool {
     env_flag("TURNSTILE_RETURN_ROUTED_EXPERTS")
+}
+
+fn routed_experts_mode_from_env() -> routed_experts::RoutedExpertsMode {
+    env::var("TURNSTILE_ROUTED_EXPERTS_MODE")
+        .map(|value| {
+            value
+                .parse()
+                .unwrap_or_else(|e| panic!("invalid TURNSTILE_ROUTED_EXPERTS_MODE: {e}"))
+        })
+        .unwrap_or_default()
 }
 
 fn sglang_group_cache_namespace_from_env() -> bool {
@@ -120,6 +131,7 @@ pub(crate) struct AppState {
     pub(crate) model_chat_format: output::ModelChatFormat,
     pub(crate) response_parser: ResponseParser,
     pub(crate) return_routed_experts: bool,
+    pub(crate) routed_experts_mode: routed_experts::RoutedExpertsMode,
     pub(crate) multimodal_training_payload: training::MultimodalTrainingPayloadMode,
     pub(crate) request_log_path: Option<std::path::PathBuf>,
     pub(crate) response_metadata: Option<Arc<Mutex<VecDeque<ResponseMetadata>>>>,
@@ -233,13 +245,20 @@ fn model_chat_format_for_model(model: &str, template: &str) -> output::ModelChat
 }
 
 fn load_model(model: &str, backend: Arc<dyn backend::Backend>) -> AppState {
-    load_model_with_options(model, backend, false, ResponseParser::default())
+    load_model_with_options(
+        model,
+        backend,
+        false,
+        routed_experts::RoutedExpertsMode::default(),
+        ResponseParser::default(),
+    )
 }
 
 fn load_model_with_options(
     model: &str,
     backend: Arc<dyn backend::Backend>,
     return_routed_experts: bool,
+    routed_experts_mode: routed_experts::RoutedExpertsMode,
     response_parser: ResponseParser,
 ) -> AppState {
     tracing::info!("loading tokenizer for {model}...");
@@ -267,6 +286,7 @@ fn load_model_with_options(
         model_chat_format,
         response_parser,
         return_routed_experts,
+        routed_experts_mode,
         multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
         request_log_path: req_log_path,
         response_metadata: None,
@@ -347,6 +367,7 @@ pub async fn serve() {
         model: model_name(),
         listen_addr: listen_addr(),
         return_routed_experts: return_routed_experts_from_env(),
+        routed_experts_mode: routed_experts_mode_from_env(),
         sglang_group_cache_namespace: sglang_group_cache_namespace_from_env(),
         multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
         response_parser: response_parser_from_env(),
@@ -427,6 +448,7 @@ mod tests {
             model_chat_format: components.model_chat_format,
             response_parser: ResponseParser::default(),
             return_routed_experts,
+            routed_experts_mode: routed_experts::RoutedExpertsMode::default(),
             multimodal_training_payload: training::MultimodalTrainingPayloadMode::default(),
             request_log_path: request_log_path(),
             response_metadata: None,
@@ -995,6 +1017,7 @@ mod tests {
                 backend.clone(),
                 settings.return_routed_experts,
             );
+            state.routed_experts_mode = settings.routed_experts_mode;
             state.multimodal_training_payload = settings.multimodal_training_payload;
             state.response_parser = settings.response_parser;
             let case_has_images = turns

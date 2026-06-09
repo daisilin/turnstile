@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
+use crate::routed_experts::RoutedExpertsMode;
 use crate::{
     AppError, AppState, MultimodalTrainingPayloadMode, ResponseParser, backend, groups,
     load_model_with_options, router, training,
@@ -14,6 +15,7 @@ pub struct ServerConfig {
     pub model: String,
     pub listen_addr: String,
     pub return_routed_experts: bool,
+    pub routed_experts_mode: RoutedExpertsMode,
     pub sglang_group_cache_namespace: bool,
     pub multimodal_training_payload: MultimodalTrainingPayloadMode,
     pub response_parser: ResponseParser,
@@ -42,6 +44,7 @@ impl ServerHandle {
             &config.model,
             backend,
             config.return_routed_experts,
+            config.routed_experts_mode,
             config.response_parser,
         );
         state.multimodal_training_payload = config.multimodal_training_payload;

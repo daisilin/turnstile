@@ -965,13 +965,14 @@ fn record_conversation_turn(
             );
         }
         ConversationTarget::Append(id) => {
-            if !conversations.append_turn(
+            if !conversations.append_turn_with_routed_experts_mode(
                 id,
                 turn(
                     pending.input_messages.clone(),
                     pending.input_tokens.clone(),
                     pending.input_processed_multimodal_data.clone(),
                 ),
+                state.routed_experts_mode,
             ) {
                 conversations.start_conversation(
                     metadata(),

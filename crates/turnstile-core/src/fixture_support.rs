@@ -10,7 +10,7 @@ use crate::backend::{self, Backend};
 use crate::conversation::{CompletedConversationTurn, ConversationMetadata, ConversationStore};
 use crate::error::AppError;
 use crate::output::{ResponseParseContext, parse_tool_calls};
-use crate::routed_experts;
+use crate::routed_experts::{self, RoutedExpertsMode};
 use crate::sglang::{GenerateRequest, GenerateResponse, SamplingParams};
 use crate::{chat, load_model, training};
 
@@ -49,6 +49,7 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
 #[serde(default, deny_unknown_fields)]
 pub struct FixtureSettings {
     pub return_routed_experts: bool,
+    pub routed_experts_mode: RoutedExpertsMode,
     pub multimodal_training_payload: training::MultimodalTrainingPayloadMode,
     pub response_parser: crate::ResponseParser,
 }
@@ -586,7 +587,11 @@ fn training_sequences_for_fixtures(
                 );
                 fixture.input_tokens[matched.tokens.len()..].to_vec()
             };
-            if !conversations.append_turn(matched.id, turn(suffix_messages, suffix_tokens)) {
+            if !conversations.append_turn_with_routed_experts_mode(
+                matched.id,
+                turn(suffix_messages, suffix_tokens),
+                settings.routed_experts_mode,
+            ) {
                 conversations.start_conversation(
                     metadata(),
                     turn(messages.clone(), fixture.input_tokens.clone()),

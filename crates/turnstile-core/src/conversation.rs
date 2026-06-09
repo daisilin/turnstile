@@ -4,7 +4,7 @@ use crate::ResponseParser;
 use crate::normalized::NormalizedChatMessages;
 use crate::output::ModelChatFormat;
 use crate::processor::ProcessedMultimodalData;
-use crate::routed_experts::{self, RoutedExperts};
+use crate::routed_experts::{self, RoutedExperts, RoutedExpertsMode};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ConversationSegment {
@@ -431,7 +431,17 @@ impl ConversationStore {
         output_node_id
     }
 
+    #[cfg(test)]
     pub(crate) fn append_turn(&mut self, node_id: u64, turn: CompletedConversationTurn) -> bool {
+        self.append_turn_with_routed_experts_mode(node_id, turn, RoutedExpertsMode::Strict)
+    }
+
+    pub(crate) fn append_turn_with_routed_experts_mode(
+        &mut self,
+        node_id: u64,
+        turn: CompletedConversationTurn,
+        routed_experts_mode: RoutedExpertsMode,
+    ) -> bool {
         let Some(conversation_index) = self
             .conversations
             .iter()
@@ -448,10 +458,12 @@ impl ConversationStore {
             .routed_experts_at(node_id)
             .expect("conversation contains node");
 
-        if !routed_experts::incoming_extends_previous(
-            previous_routed_experts.as_deref(),
-            turn.routed_experts.as_deref(),
-        ) {
+        if routed_experts_mode == RoutedExpertsMode::Strict
+            && !routed_experts::incoming_extends_previous(
+                previous_routed_experts.as_deref(),
+                turn.routed_experts.as_deref(),
+            )
+        {
             return false;
         }
 
@@ -1062,6 +1074,58 @@ mod tests {
         ));
 
         assert_eq!(store.conversations()[0], before);
+    }
+
+    #[test]
+    fn append_allows_divergent_routed_experts_in_latest_mode() {
+        let mut store = ConversationStore::default();
+        let id = store.start_conversation(
+            ConversationMetadata {
+                group_id: "g".into(),
+                model: "model-a".into(),
+                tools: None,
+                model_chat_format: ModelChatFormat::Qwen,
+                response_parser: ResponseParser::QwenPermissive,
+            },
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "hello")]),
+                input_tokens: vec![1],
+                input_processed_multimodal_data: Vec::new(),
+                output_messages: messages(vec![msg("assistant", "hi")]),
+                output_tokens: vec![2],
+                logprobs: vec![-0.2],
+                routed_experts: Some(vec![1, 2]),
+                weight_version: None,
+                output_resumable: true,
+                output_needs_assistant_close: false,
+                timestamp: 10,
+            },
+        );
+
+        assert!(store.append_turn_with_routed_experts_mode(
+            id,
+            CompletedConversationTurn {
+                input_messages: messages(vec![msg("user", "again")]),
+                input_tokens: vec![3],
+                input_processed_multimodal_data: Vec::new(),
+                output_messages: messages(vec![msg("assistant", "done")]),
+                output_tokens: vec![4],
+                logprobs: vec![-0.4],
+                routed_experts: Some(vec![9, 2, 3]),
+                weight_version: None,
+                output_resumable: true,
+                output_needs_assistant_close: false,
+                timestamp: 11,
+            },
+            RoutedExpertsMode::Latest,
+        ));
+
+        let conversation = &store.conversations()[0];
+        assert_eq!(
+            conversation.leaf_paths()[0].last().unwrap().routed_experts,
+            Some(vec![9, 2, 3])
+        );
+        assert_eq!(conversation.flattened_tokens(), vec![1, 2, 3, 4]);
     }
 
     #[test]

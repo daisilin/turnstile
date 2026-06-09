@@ -1,8 +1,33 @@
+use std::str::FromStr;
+
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
 pub(crate) type RoutedExperts = Vec<i32>;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutedExpertsMode {
+    #[default]
+    Strict,
+    Latest,
+}
+
+impl FromStr for RoutedExpertsMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "strict" => Ok(Self::Strict),
+            "latest" => Ok(Self::Latest),
+            _ => Err(format!(
+                "unknown routed experts mode {value:?}; expected one of strict, latest"
+            )),
+        }
+    }
+}
 
 pub(crate) fn decode(routed_experts: &str) -> Result<RoutedExperts, AppError> {
     decode_to_ids(routed_experts)
@@ -76,5 +101,25 @@ mod tests {
         assert!(!incoming_extends_previous(Some(&[1, 2]), Some(&[1, 9, 3])));
         assert!(incoming_extends_previous(None, Some(&[1, 2, 3])));
         assert!(incoming_extends_previous(Some(&[1, 2]), None));
+    }
+
+    #[test]
+    fn routed_experts_mode_parses_expected_values() {
+        assert_eq!(
+            "strict".parse::<RoutedExpertsMode>().unwrap(),
+            RoutedExpertsMode::Strict
+        );
+        assert_eq!(
+            "latest".parse::<RoutedExpertsMode>().unwrap(),
+            RoutedExpertsMode::Latest
+        );
+        assert_eq!(RoutedExpertsMode::default(), RoutedExpertsMode::Strict);
+    }
+
+    #[test]
+    fn routed_experts_mode_rejects_unknown_values() {
+        let err = "relaxed".parse::<RoutedExpertsMode>().unwrap_err();
+
+        assert!(err.contains("unknown routed experts mode"));
     }
 }

@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use turnstile_core::{
-    AppError, Backend, GenerateRequest, GenerateResponse, MetaInfo, ServerConfig, ServerHandle,
-    SglangFinishReason,
+    AppError, Backend, GenerateRequest, GenerateResponse, MetaInfo, RoutedExpertsMode,
+    ServerConfig, ServerHandle, SglangFinishReason,
 };
 
 struct MockBackend {
@@ -213,11 +213,20 @@ async fn start_server_with_routing(
     backend: Arc<MockBackend>,
     return_routed_experts: bool,
 ) -> (ServerHandle, String) {
+    start_server_with_routing_mode(backend, return_routed_experts, RoutedExpertsMode::Strict).await
+}
+
+async fn start_server_with_routing_mode(
+    backend: Arc<MockBackend>,
+    return_routed_experts: bool,
+    routed_experts_mode: RoutedExpertsMode,
+) -> (ServerHandle, String) {
     let config = ServerConfig {
         backend_url: "http://unused:0".to_string(),
         model: MODEL.to_string(),
         listen_addr: "127.0.0.1:0".to_string(),
         return_routed_experts,
+        routed_experts_mode,
         sglang_group_cache_namespace: false,
         multimodal_training_payload: turnstile_core::MultimodalTrainingPayloadMode::default(),
         response_parser: Default::default(),
@@ -315,6 +324,7 @@ async fn client_disconnect_aborts_inflight_backend_request() {
         model: MODEL.to_string(),
         listen_addr: "127.0.0.1:0".to_string(),
         return_routed_experts: false,
+        routed_experts_mode: RoutedExpertsMode::Strict,
         sglang_group_cache_namespace: false,
         multimodal_training_payload: turnstile_core::MultimodalTrainingPayloadMode::default(),
         response_parser: Default::default(),
@@ -890,6 +900,69 @@ async fn routed_experts_prefix_mismatch_explodes_into_new_sequence() {
         second_tokens.len(),
         backend_requests[1].len() + backend.encode("You're welcome!").len()
     );
+}
+
+#[tokio::test]
+async fn latest_routed_experts_mode_merges_prefix_mismatch_into_single_sequence() {
+    let backend = create_mock_backend();
+    backend.enqueue_response("Hello there!");
+    backend.enqueue_response("You're welcome!");
+    backend.enqueue_routed_experts(Some("AQAAAAIAAAA="));
+    backend.enqueue_routed_experts(Some("CQAAAAIAAAADAAAA"));
+
+    let (_handle, base_url) =
+        start_server_with_routing_mode(backend, true, RoutedExpertsMode::Latest).await;
+
+    let group = create_group(&base_url).await;
+    let client = reqwest::Client::new();
+    let completion_url = format!("{base_url}/group/{group}/v1/chat/completions");
+
+    let body1 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "max_tokens": 8
+    });
+    let resp1 = client
+        .post(&completion_url)
+        .json(&body1)
+        .send()
+        .await
+        .expect("turn 1 failed");
+    assert_eq!(resp1.status(), 200);
+    let data1: serde_json::Value = resp1.json().await.expect("invalid turn 1 json");
+    let assistant_text = data1["choices"][0]["message"]["content"]
+        .as_str()
+        .expect("no assistant content in turn 1")
+        .to_string();
+
+    let body2 = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": assistant_text},
+            {"role": "user", "content": "Thanks"}
+        ],
+        "max_tokens": 8
+    });
+    let resp2 = client
+        .post(&completion_url)
+        .json(&body2)
+        .send()
+        .await
+        .expect("turn 2 failed");
+    assert_eq!(resp2.status(), 200);
+
+    let sequences_url = format!("{base_url}/group/{group}/v1/training/sequences");
+    let resp = reqwest::get(&sequences_url)
+        .await
+        .expect("training sequences request failed");
+    assert_eq!(resp.status(), 200);
+    let data: serde_json::Value = resp.json().await.expect("invalid sequences json");
+    let sequences = data["sequences"].as_array().unwrap();
+
+    assert_eq!(sequences.len(), 1);
+    assert_eq!(sequences[0]["routed_experts"], "CQAAAAIAAAADAAAA");
+    assert!(sequences[0]["routed_experts"].as_str().is_some());
 }
 
 #[tokio::test]

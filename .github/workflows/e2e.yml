@@ -7,7 +7,7 @@ on:
 
 jobs:
   rust-e2e:
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, linux, turnstile-gh-runner]
     env:
       COMPOSE_PROJECT_NAME: turnstile-e2e-rust-${{ github.run_id }}-${{ github.run_attempt }}
       SGLANG_PORT: "30000"
@@ -46,7 +46,7 @@ jobs:
         run: docker compose -f tests/e2e/docker-compose.yml down
 
   python-e2e:
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, linux, turnstile-gh-runner]
     env:
       COMPOSE_PROJECT_NAME: turnstile-e2e-python-${{ github.run_id }}-${{ github.run_attempt }}
       SGLANG_PORT: "30001"
@@ -61,7 +61,7 @@ jobs:
         run: docker compose -f tests/e2e/docker-compose.yml down
 
   multimodal-e2e:
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, linux, turnstile-gh-runner]
     env:
       COMPOSE_PROJECT_NAME: turnstile-e2e-multimodal-${{ github.run_id }}-${{ github.run_attempt }}
       SGLANG_VLM_PORT: "30002"

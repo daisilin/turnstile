@@ -1,0 +1,32 @@
+name: PR Description
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  confirmation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require contribution confirmation
+        env:
+          REQUIRED_TEXT: "By submitting this pull request, I confirm that you can use, modify, copy, and redistribute this contribution, under the terms of your choice."
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+              event = json.load(event_file)
+
+          body = event.get("pull_request", {}).get("body") or ""
+          required_text = os.environ["REQUIRED_TEXT"]
+
+          if required_text not in body:
+              print("PR description must include this confirmation:")
+              print(required_text)
+              sys.exit(1)
+          PY

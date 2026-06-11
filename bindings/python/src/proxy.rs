@@ -19,7 +19,7 @@ pub struct Proxy {
 #[pymethods]
 impl Proxy {
     #[new]
-    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload="raw_and_processed_image_data", routed_experts_mode=RoutedExpertsMode::Strict, response_parser="qwen_permissive"))]
+    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload=MultimodalTrainingPayloadMode::RawAndProcessedImageData, routed_experts_mode=RoutedExpertsMode::Strict, response_parser="qwen_permissive"))]
     fn new(
         py: Python<'_>,
         backend_url: String,
@@ -27,7 +27,7 @@ impl Proxy {
         listen_addr: Option<String>,
         return_routed_experts: bool,
         sglang_group_cache_namespace: bool,
-        multimodal_training_payload: &str,
+        multimodal_training_payload: MultimodalTrainingPayloadMode,
         routed_experts_mode: RoutedExpertsMode,
         response_parser: &str,
     ) -> PyResult<Self> {
@@ -43,10 +43,7 @@ impl Proxy {
             return_routed_experts,
             routed_experts_mode,
             sglang_group_cache_namespace,
-            multimodal_training_payload: MultimodalTrainingPayloadMode::from_str(
-                multimodal_training_payload,
-            )
-            .map_err(PyRuntimeError::new_err)?,
+            multimodal_training_payload,
             response_parser: ResponseParser::from_str(response_parser)
                 .map_err(PyRuntimeError::new_err)?,
         };

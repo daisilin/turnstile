@@ -34,3 +34,9 @@ Enable MoE routed expert capture with `return_routed_experts=True`. Prefer
 `routed_experts_mode=turnstile.RoutedExpertsMode.LATEST` or
 `turnstile.RoutedExpertsMode.STRICT`; Python bindings require the enum, not raw
 strings.
+
+Choose which image payloads are attached to multimodal training sequences with
+`multimodal_training_payload`. Pass a `turnstile.MultimodalTrainingPayloadMode`
+member (`RAW_IMAGE_DATA_ONLY`, `PROCESSED_IMAGE_DATA_ONLY`, or
+`RAW_AND_PROCESSED_IMAGE_DATA`); the Python bindings require the enum, not raw
+strings. The default is `RAW_AND_PROCESSED_IMAGE_DATA`.

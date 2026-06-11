@@ -2,6 +2,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::{Extension, Json, extract::State, http::StatusCode};
+use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{Conversation, ConversationNode, ConversationSegment, ConversationStore};
@@ -13,6 +14,7 @@ use crate::processor::{
 use crate::routed_experts;
 use crate::{AppState, GroupId};
 
+#[pyclass(eq, eq_int, rename_all = "SCREAMING_SNAKE_CASE")]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MultimodalTrainingPayloadMode {
@@ -20,6 +22,18 @@ pub enum MultimodalTrainingPayloadMode {
     ProcessedImageDataOnly,
     #[default]
     RawAndProcessedImageData,
+}
+
+#[pymethods]
+impl MultimodalTrainingPayloadMode {
+    #[getter]
+    pub fn value(&self) -> &'static str {
+        self.as_str()
+    }
+
+    fn __str__(&self) -> &'static str {
+        self.as_str()
+    }
 }
 
 impl MultimodalTrainingPayloadMode {

@@ -169,11 +169,27 @@ def test_sglang_group_cache_namespace_constructor_arg(mock_backend_url):
     p.stop()
 
 
-def test_multimodal_payload_constructor_arg(mock_backend_url):
+def test_multimodal_training_payload_mode_enum():
+    assert str(turnstile.MultimodalTrainingPayloadMode.RAW_IMAGE_DATA_ONLY) == "raw_image_data_only"
+    assert (
+        str(turnstile.MultimodalTrainingPayloadMode.PROCESSED_IMAGE_DATA_ONLY) == "processed_image_data_only"
+    )
+    assert (
+        str(turnstile.MultimodalTrainingPayloadMode.RAW_AND_PROCESSED_IMAGE_DATA)
+        == "raw_and_processed_image_data"
+    )
+    assert turnstile.MultimodalTrainingPayloadMode.RAW_IMAGE_DATA_ONLY.value == "raw_image_data_only"
+    assert (
+        turnstile.MultimodalTrainingPayloadMode.RAW_IMAGE_DATA_ONLY
+        != turnstile.MultimodalTrainingPayloadMode.PROCESSED_IMAGE_DATA_ONLY
+    )
+
+
+def test_multimodal_payload_constructor_accepts_enum(mock_backend_url):
     p = turnstile.Proxy(
         backend_url=mock_backend_url,
         model=MODEL,
-        multimodal_training_payload="raw_image_data_only",
+        multimodal_training_payload=turnstile.MultimodalTrainingPayloadMode.RAW_IMAGE_DATA_ONLY,
     )
     p.start()
     assert p.addr is not None
@@ -247,12 +263,12 @@ def test_context_manager_handles_image_chat_completion(mock_backend, monkeypatch
     assert backend_request["return_logprob"] is True
 
 
-def test_invalid_multimodal_payload_constructor_arg(mock_backend_url):
-    with pytest.raises(RuntimeError, match="unknown multimodal training payload mode"):
+def test_multimodal_payload_constructor_rejects_string(mock_backend_url):
+    with pytest.raises(TypeError):
         turnstile.Proxy(
             backend_url=mock_backend_url,
             model=MODEL,
-            multimodal_training_payload="processed_tensors",
+            multimodal_training_payload="processed_image_data_only",
         )
 
 

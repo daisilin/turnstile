@@ -2,6 +2,24 @@ from __future__ import annotations
 
 from typing import ClassVar, Literal
 
+class MultimodalTrainingPayloadMode:
+    """Which image payloads the proxy attaches to multimodal training sequences."""
+
+    RAW_IMAGE_DATA_ONLY: ClassVar[MultimodalTrainingPayloadMode]
+    PROCESSED_IMAGE_DATA_ONLY: ClassVar[MultimodalTrainingPayloadMode]
+    RAW_AND_PROCESSED_IMAGE_DATA: ClassVar[MultimodalTrainingPayloadMode]
+
+    @property
+    def value(
+        self,
+    ) -> Literal["raw_image_data_only", "processed_image_data_only", "raw_and_processed_image_data"]:
+        """String value accepted by the proxy and environment variable."""
+        ...
+
+    def __str__(
+        self,
+    ) -> Literal["raw_image_data_only", "processed_image_data_only", "raw_and_processed_image_data"]: ...
+
 class RoutedExpertsMode:
     """Mode for merging SGLang MoE routed expert payloads."""
 
@@ -115,7 +133,7 @@ class Proxy:
         listen_addr: str | None = None,
         return_routed_experts: bool = False,
         sglang_group_cache_namespace: bool = False,
-        multimodal_training_payload: str = "raw_and_processed_image_data",
+        multimodal_training_payload: MultimodalTrainingPayloadMode = MultimodalTrainingPayloadMode.RAW_AND_PROCESSED_IMAGE_DATA,
         routed_experts_mode: RoutedExpertsMode = RoutedExpertsMode.STRICT,
         response_parser: str = "qwen_permissive",
     ) -> None:
@@ -130,9 +148,10 @@ class Proxy:
             return_routed_experts: Ask SGLang for MoE routing replay data.
             sglang_group_cache_namespace: Send the group ID as SGLang
                 ``extra_key`` to isolate the radix-cache namespace.
-            multimodal_training_payload: One of ``"raw_image_data_only"``,
-                ``"processed_image_data_only"``, or
-                ``"raw_and_processed_image_data"``.
+            multimodal_training_payload:
+                ``MultimodalTrainingPayloadMode.RAW_IMAGE_DATA_ONLY``,
+                ``MultimodalTrainingPayloadMode.PROCESSED_IMAGE_DATA_ONLY``, or
+                ``MultimodalTrainingPayloadMode.RAW_AND_PROCESSED_IMAGE_DATA``.
             routed_experts_mode: ``RoutedExpertsMode.STRICT`` or
                 ``RoutedExpertsMode.LATEST``. In ``RoutedExpertsMode.LATEST``
                 mode, routed expert prefix mismatches do not split

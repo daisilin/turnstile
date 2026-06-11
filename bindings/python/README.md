@@ -2,19 +2,10 @@
 
 PyO3 bindings for the turnstile proxy server.
 
-## Install from CodeArtifact
+## Install
 
 ```bash
-# Authenticate pip (requires AWS credentials with CodeArtifact access)
-aws codeartifact login --tool pip --domain turnstile --repository python --region us-east-1
-
 pip install turnstile
-```
-
-Each commit to main is published as `0.1.0+<short-hash>` (e.g. `0.1.0+16caf5f`). To pin to a specific commit:
-
-```bash
-pip install "turnstile==0.1.0+16caf5f"
 ```
 
 ## Usage

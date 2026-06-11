@@ -19,7 +19,7 @@ pub struct Proxy {
 #[pymethods]
 impl Proxy {
     #[new]
-    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload="raw_and_processed_image_data", routed_experts_mode="strict", response_parser="qwen_permissive"))]
+    #[pyo3(signature = (backend_url, model, listen_addr=None, return_routed_experts=false, sglang_group_cache_namespace=false, multimodal_training_payload="raw_and_processed_image_data", routed_experts_mode=RoutedExpertsMode::Strict, response_parser="qwen_permissive"))]
     fn new(
         py: Python<'_>,
         backend_url: String,
@@ -28,7 +28,7 @@ impl Proxy {
         return_routed_experts: bool,
         sglang_group_cache_namespace: bool,
         multimodal_training_payload: &str,
-        routed_experts_mode: &str,
+        routed_experts_mode: RoutedExpertsMode,
         response_parser: &str,
     ) -> PyResult<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -41,8 +41,7 @@ impl Proxy {
             model,
             listen_addr: listen_addr.unwrap_or_else(|| "127.0.0.1:0".to_string()),
             return_routed_experts,
-            routed_experts_mode: RoutedExpertsMode::from_str(routed_experts_mode)
-                .map_err(PyRuntimeError::new_err)?,
+            routed_experts_mode,
             sglang_group_cache_namespace,
             multimodal_training_payload: MultimodalTrainingPayloadMode::from_str(
                 multimodal_training_payload,

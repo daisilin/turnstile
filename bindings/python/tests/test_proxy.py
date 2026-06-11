@@ -180,12 +180,20 @@ def test_multimodal_payload_constructor_arg(mock_backend_url):
     p.stop()
 
 
-def test_routed_experts_mode_constructor_arg(mock_backend_url):
+def test_routed_experts_mode_enum():
+    assert str(turnstile.RoutedExpertsMode.STRICT) == "strict"
+    assert str(turnstile.RoutedExpertsMode.LATEST) == "latest"
+    assert turnstile.RoutedExpertsMode.STRICT.value == "strict"
+    assert turnstile.RoutedExpertsMode.LATEST.value == "latest"
+    assert turnstile.RoutedExpertsMode.STRICT != turnstile.RoutedExpertsMode.LATEST
+
+
+def test_routed_experts_mode_constructor_accepts_enum(mock_backend_url):
     p = turnstile.Proxy(
         backend_url=mock_backend_url,
         model=MODEL,
         return_routed_experts=True,
-        routed_experts_mode="latest",
+        routed_experts_mode=turnstile.RoutedExpertsMode.LATEST,
     )
     p.start()
     assert p.addr is not None
@@ -245,6 +253,15 @@ def test_invalid_multimodal_payload_constructor_arg(mock_backend_url):
             backend_url=mock_backend_url,
             model=MODEL,
             multimodal_training_payload="processed_tensors",
+        )
+
+
+def test_routed_experts_mode_constructor_rejects_string(mock_backend_url):
+    with pytest.raises(TypeError):
+        turnstile.Proxy(
+            backend_url=mock_backend_url,
+            model=MODEL,
+            routed_experts_mode="latest",
         )
 
 

@@ -1,18 +1,41 @@
 use std::str::FromStr;
 
 use base64::Engine;
+use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
 pub(crate) type RoutedExperts = Vec<i32>;
 
+#[pyclass(eq, eq_int, rename_all = "SCREAMING_SNAKE_CASE")]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutedExpertsMode {
     #[default]
     Strict,
     Latest,
+}
+
+#[pymethods]
+impl RoutedExpertsMode {
+    #[getter]
+    pub fn value(&self) -> &'static str {
+        self.as_str()
+    }
+
+    fn __str__(&self) -> &'static str {
+        self.as_str()
+    }
+}
+
+impl RoutedExpertsMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Latest => "latest",
+        }
+    }
 }
 
 impl FromStr for RoutedExpertsMode {

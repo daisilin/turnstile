@@ -1,5 +1,20 @@
 from __future__ import annotations
 
+from typing import ClassVar, Literal
+
+class RoutedExpertsMode:
+    """Mode for merging SGLang MoE routed expert payloads."""
+
+    STRICT: ClassVar[RoutedExpertsMode]
+    LATEST: ClassVar[RoutedExpertsMode]
+
+    @property
+    def value(self) -> Literal["strict", "latest"]:
+        """String value accepted by the proxy and environment variable."""
+        ...
+
+    def __str__(self) -> Literal["strict", "latest"]: ...
+
 class TrainingImage:
     """One image referenced by a training sequence's input messages."""
 
@@ -101,7 +116,7 @@ class Proxy:
         return_routed_experts: bool = False,
         sglang_group_cache_namespace: bool = False,
         multimodal_training_payload: str = "raw_and_processed_image_data",
-        routed_experts_mode: str = "strict",
+        routed_experts_mode: RoutedExpertsMode = RoutedExpertsMode.STRICT,
         response_parser: str = "qwen_permissive",
     ) -> None:
         """Create a new proxy instance. Loads the tokenizer but does not start serving.
@@ -118,9 +133,10 @@ class Proxy:
             multimodal_training_payload: One of ``"raw_image_data_only"``,
                 ``"processed_image_data_only"``, or
                 ``"raw_and_processed_image_data"``.
-            routed_experts_mode: One of ``"strict"`` or ``"latest"``. In
-                ``"latest"`` mode, routed expert prefix mismatches do not
-                split otherwise-compatible training sequences.
+            routed_experts_mode: ``RoutedExpertsMode.STRICT`` or
+                ``RoutedExpertsMode.LATEST``. In ``RoutedExpertsMode.LATEST``
+                mode, routed expert prefix mismatches do not split
+                otherwise-compatible training sequences.
             response_parser: One of ``"qwen_permissive"`` or
                 ``"qwen_sglang"``.
         """

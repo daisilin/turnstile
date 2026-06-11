@@ -2,6 +2,7 @@ mod proxy;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use turnstile_core::RoutedExpertsMode;
 
 #[pyclass(frozen)]
 pub struct TrainingImage {
@@ -122,6 +123,7 @@ fn format_option_str_short(v: &Option<String>) -> String {
 #[pymodule]
 fn turnstile(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<proxy::Proxy>()?;
+    m.add_class::<RoutedExpertsMode>()?;
     m.add_class::<TrainingSequence>()?;
     m.add_class::<TrainingImage>()?;
     m.add_class::<TrainingProcessedImage>()?;

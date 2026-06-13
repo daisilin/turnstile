@@ -1,0 +1,7 @@
+<|im_start|>user
+What's 1+1?<|im_end|>
+<|im_start|>assistant
+<think>
+I should add one plus one.
+</think>
+2<|im_end|>

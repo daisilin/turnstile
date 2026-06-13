@@ -39,7 +39,7 @@
       {
         "index": 0,
         "message": {
-          "content": "<think>\nI need to find all Python test files in the project directory.\n</think>\n\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"find /workspace -name test_*.py -type f\"}}\n</tool_call>",
+          "content": "\n\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"find /workspace -name test_*.py -type f\"}}\n</tool_call>",
           "tool_calls": [
             {
               "type": "function",

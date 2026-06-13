@@ -703,7 +703,7 @@ async fn streaming_chat_completion() {
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [
             {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": "Say hello."}
+            {"role": "user", "content": "Say hello. /no_think"}
         ],
         "max_tokens": 128,
         "stream": true

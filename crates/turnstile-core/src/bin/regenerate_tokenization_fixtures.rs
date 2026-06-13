@@ -11,14 +11,26 @@ use turnstile_core::fixture_support::{
 use turnstile_core::sglang::GenerateResponse;
 
 enum Command {
-    Regenerate { only_case: Option<String> },
-    Validate { only_case: Option<String> },
-    New { case: String, from: PathBuf },
+    Regenerate {
+        only_case: Option<String>,
+    },
+    Refresh {
+        only_case: Option<String>,
+        retokenize: bool,
+    },
+    Validate {
+        only_case: Option<String>,
+    },
+    New {
+        case: String,
+        from: PathBuf,
+    },
 }
 
 fn usage() -> &'static str {
     "Usage:
   cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- [regenerate] [--case CASE]
+  cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- refresh [--case CASE] [--retokenize]
   cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- validate [--case CASE]
   cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- new --case CASE --from request.json
 
@@ -50,6 +62,28 @@ fn parse_case_filter(args: &[String]) -> Result<Option<String>, String> {
         i += 1;
     }
     Ok(only_case)
+}
+
+fn parse_refresh(args: &[String]) -> Result<(Option<String>, bool), String> {
+    let mut only_case = env_case();
+    let mut retokenize = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--case" => {
+                i += 1;
+                let case = args
+                    .get(i)
+                    .ok_or_else(|| "--case requires a fixture case name".to_string())?;
+                only_case = Some(case.clone());
+            }
+            "--retokenize" => retokenize = true,
+            "-h" | "--help" => return Err(usage().to_string()),
+            other => return Err(format!("unknown argument {other:?}\n\n{}", usage())),
+        }
+        i += 1;
+    }
+    Ok((only_case, retokenize))
 }
 
 fn parse_new(args: &[String]) -> Result<Command, String> {
@@ -101,6 +135,13 @@ fn parse_command() -> Result<Option<Command>, String> {
         "regenerate" => Ok(Some(Command::Regenerate {
             only_case: parse_case_filter(rest)?,
         })),
+        "refresh" => {
+            let (only_case, retokenize) = parse_refresh(rest)?;
+            Ok(Some(Command::Refresh {
+                only_case,
+                retokenize,
+            }))
+        }
         "validate" => Ok(Some(Command::Validate {
             only_case: parse_case_filter(rest)?,
         })),
@@ -232,6 +273,50 @@ async fn regenerate(only_case: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
+fn refresh(only_case: Option<String>, retokenize: bool) -> Result<(), String> {
+    for case in load_fixture_cases(&fixtures_dir(), only_case.as_deref()) {
+        let mut refreshed = Vec::new();
+        let settings = case.settings;
+        for turn in case.requests {
+            let label = format!("{}/{}", case.name, turn.name);
+            let response: GenerateResponse =
+                serde_json::from_value(turn.fixture.sglang_response.clone())
+                    .map_err(|e| format!("[{label}] parsing sglang_response: {e}"))?;
+            output_logprobs_for_response_checked(&response)
+                .map_err(|e| format!("[{label}] {e}"))?;
+
+            let mut fixture = turn.fixture;
+            if retokenize {
+                let (_, input_tokens) = render_prompt_and_tokens(&turn.request)
+                    .map_err(|e| format!("[{label}] {e}"))?;
+                fixture.input_tokens = input_tokens;
+                fixture.image_data = image_data_for_chat(&turn.request);
+            }
+            fixture.response = expected_response(
+                &case.name,
+                turn.number,
+                &turn.request,
+                &fixture.input_tokens,
+                &response,
+                settings,
+            )
+            .map_err(|e| format!("[{label}] building expected response: {e}"))?;
+
+            write_request_fixture(&turn.path, &fixture);
+            if retokenize {
+                let txt = decoded_fixture_text(&turn.request.model, &fixture)
+                    .map_err(|e| format!("[{label}] decoding combined tokens: {e}"))?;
+                std::fs::write(turn.path.with_extension("txt"), txt)
+                    .map_err(|e| format!("[{label}] writing decoded txt: {e}"))?;
+            }
+            eprintln!("[{label}] refreshed expected response");
+            refreshed.push(fixture);
+        }
+        write_training_fixture(&case.dir, &case.name, &refreshed, settings);
+    }
+    Ok(())
+}
+
 fn validate_case(case: FixtureCase) -> Vec<String> {
     let mut failures = Vec::new();
 
@@ -346,6 +431,10 @@ async fn main() {
             Ok(())
         }
         Ok(Some(Command::Regenerate { only_case })) => regenerate(only_case).await,
+        Ok(Some(Command::Refresh {
+            only_case,
+            retokenize,
+        })) => refresh(only_case, retokenize),
         Ok(Some(Command::Validate { only_case })) => validate(only_case),
         Ok(Some(Command::New { case, from })) => new_fixture(case, from),
         Err(e) => Err(e),

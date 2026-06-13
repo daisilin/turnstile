@@ -38,8 +38,7 @@
       {
         "index": 0,
         "message": {
-          "content": "<think>\n</think>\n\n<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>",
-          "role": "assistant",
+          "content": "\n\n<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 1, \"b\": 2}}\n</tool_call>",
           "tool_calls": [
             {
               "type": "function",
@@ -50,7 +49,8 @@
               },
               "index": 0
             }
-          ]
+          ],
+          "role": "assistant"
         },
         "finish_reason": "tool_calls"
       }

@@ -16,7 +16,7 @@
       {
         "index": 0,
         "message": {
-          "content": "private chain of thought</think>\nThe answer is 4.",
+          "content": "\nThe answer is 4.",
           "role": "assistant"
         },
         "finish_reason": "stop"

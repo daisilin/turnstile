@@ -49,15 +49,45 @@ class RenderResult:
 
 
 PROMPT_TEXT_MISMATCH_BLACKLIST: dict[tuple[str, str], PromptTextMismatch] = {
-    # Stateful replay: the client echoes assistant content that already contains
-    # the generated <tool_call> XML plus structured tool_calls for the same call.
-    # Sglang's stateless template renders both representations, while Turnstile
-    # replays the original assistant output tokens and appends only the suffix.
+    # Qwen3-VL Thinking strips historical reasoning content when rendering a
+    # full message history statelessly. Turnstile statefully replays the exact
+    # generated output tokens from request_1, so request_2 intentionally keeps
+    # the prior reasoning span in the prefix.
+    (
+        "qwen3_vl_thinking_history_replay",
+        "request_2",
+    ): PromptTextMismatch(
+        reason="stateful replay preserves Qwen3-VL Thinking historical reasoning tokens",
+        turnstile_prompt=r"""<|im_start|>user
+Solve 2+2.<|im_end|>
+<|im_start|>assistant
+<think>
+private chain of thought</think>
+The answer is 4.<|im_end|>
+<|im_start|>user
+Repeat the answer.<|im_end|>
+<|im_start|>assistant
+<think>
+""",
+        sglang_prompt=r"""<|im_start|>user
+Solve 2+2.<|im_end|>
+<|im_start|>assistant
+
+The answer is 4.<|im_end|>
+<|im_start|>user
+Repeat the answer.<|im_end|>
+<|im_start|>assistant
+<think>
+""",
+    ),
+    # Turnstile statefully replays the exact generated output tokens from
+    # request_1. Stateless sglang renders the stripped assistant content and
+    # the structured tool_calls field, which duplicates the tool call.
     (
         "tool_call_content_and_tool_calls_duplication",
         "request_2",
     ): PromptTextMismatch(
-        reason="stateful assistant replay avoids duplicate structured tool_call rendering",
+        reason="stateful replay preserves raw prior output tokens before stripped tool-call content",
         turnstile_prompt=r"""<|im_start|>system
 You are a helpful assistant that can run shell commands.
 
@@ -112,9 +142,7 @@ For each function call, return a json object with function name and arguments wi
 <|im_start|>user
 List all Python test files in the project.<|im_end|>
 <|im_start|>assistant
-<think>
-I need to find all Python test files in the project directory.
-</think>
+
 
 <tool_call>
 {"name": "bash", "arguments": {"command": "find /workspace -name test_*.py -type f"}}
@@ -130,36 +158,6 @@ I need to find all Python test files in the project directory.
 <|im_start|>user
 Run the parser tests.<|im_end|>
 <|im_start|>assistant
-""",
-    ),
-    # Qwen3-VL Thinking strips historical reasoning content when rendering a
-    # full message history statelessly. Turnstile statefully replays the exact
-    # generated output tokens from request_1, so request_2 intentionally keeps
-    # the prior reasoning span in the prefix.
-    (
-        "qwen3_vl_thinking_history_replay",
-        "request_2",
-    ): PromptTextMismatch(
-        reason="stateful replay preserves Qwen3-VL Thinking historical reasoning tokens",
-        turnstile_prompt=r"""<|im_start|>user
-Solve 2+2.<|im_end|>
-<|im_start|>assistant
-<think>
-private chain of thought</think>
-The answer is 4.<|im_end|>
-<|im_start|>user
-Repeat the answer.<|im_end|>
-<|im_start|>assistant
-<think>
-""",
-        sglang_prompt=r"""<|im_start|>user
-Solve 2+2.<|im_end|>
-<|im_start|>assistant
-The answer is 4.<|im_end|>
-<|im_start|>user
-Repeat the answer.<|im_end|>
-<|im_start|>assistant
-<think>
 """,
     ),
     # Real sglang rewrites a final assistant history message to user unless

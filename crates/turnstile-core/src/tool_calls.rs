@@ -92,20 +92,53 @@ pub(crate) fn parse_tool_calls(text: &str, context: ResponseParseContext<'_>) ->
     }
 }
 
+fn strip_qwen_thinking(text: &str) -> String {
+    const START: &str = "<think>";
+    const END: &str = "</think>";
+
+    let mut stripped = String::new();
+    let mut rest = text;
+    loop {
+        let start = rest.find(START);
+        let end = rest.find(END);
+
+        match (start, end) {
+            (None, None) => {
+                stripped.push_str(rest);
+                return stripped;
+            }
+            (None, Some(end)) => {
+                rest = &rest[end + END.len()..];
+            }
+            (Some(start), Some(end)) if end < start => {
+                rest = &rest[end + END.len()..];
+            }
+            (Some(start), _) => {
+                stripped.push_str(&rest[..start]);
+
+                let after_start = start + START.len();
+                let Some(end) = rest[after_start..].find(END) else {
+                    return stripped;
+                };
+                let after_end = after_start + end + END.len();
+                rest = &rest[after_end..];
+            }
+        };
+    }
+}
+
 fn parse_qwen_permissive_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
     let mut counter = if seeded { Some(0u32) } else { None };
     let mut tool_calls: Vec<NormalizedToolCall> = Vec::new();
-    let mut search_from = text
-        .rfind("</think>")
-        .map(|i| i + "</think>".len())
-        .unwrap_or(0);
+    let content = strip_qwen_thinking(text);
+    let mut search_from = 0;
 
-    while let Some(start) = text[search_from..].find("<tool_call>") {
+    while let Some(start) = content[search_from..].find("<tool_call>") {
         let abs_start = search_from + start;
         let after_tag = abs_start + "<tool_call>".len();
-        if let Some(end) = text[after_tag..].find("</tool_call>") {
+        if let Some(end) = content[after_tag..].find("</tool_call>") {
             let abs_end = after_tag + end;
-            let body = text[after_tag..abs_end].trim();
+            let body = content[after_tag..abs_end].trim();
             let id = tool_call_id(&mut counter);
 
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) {
@@ -132,17 +165,15 @@ fn parse_qwen_permissive_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
         }
     }
 
-    let content = Some(text.to_string());
-
     if tool_calls.is_empty() {
         ParsedOutput {
-            messages: NormalizedChatMessages::from_assistant_output(content, Vec::new()),
+            messages: NormalizedChatMessages::from_assistant_output(Some(content), Vec::new()),
             finish_reason: FinishReason::Stop,
             force_empty_tool_calls: false,
         }
     } else {
         ParsedOutput {
-            messages: NormalizedChatMessages::from_assistant_output(content, tool_calls),
+            messages: NormalizedChatMessages::from_assistant_output(Some(content), tool_calls),
             finish_reason: FinishReason::ToolCalls,
             force_empty_tool_calls: false,
         }
@@ -503,6 +534,78 @@ mod tests {
         match &tool_calls[0] {
             ChatCompletionMessageToolCalls::Function(tc) => {
                 assert_eq!(tc.function.name, "search");
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+
+    #[test]
+    fn permissive_strips_thinking_before_tool_calls() {
+        let text = "<think>\nprivate reasoning\n</think>\n\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"q\": \"test\"}}\n</tool_call>";
+        let parsed = parse_permissive(text, true);
+        assert_eq!(
+            parsed.assistant_content(),
+            Some(
+                "\n\n<tool_call>\n{\"name\": \"search\", \"arguments\": {\"q\": \"test\"}}\n</tool_call>"
+                    .to_string()
+            )
+        );
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.assistant_tool_calls().unwrap();
+        assert_eq!(tool_calls.len(), 1);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.id, "call_00000000000000000000000000000000");
+                assert_eq!(tc.function.name, "search");
+            }
+            _ => panic!("expected Function variant"),
+        }
+    }
+
+    #[test]
+    fn permissive_strips_thinking_without_tool_calls() {
+        let text = "<think>\nprivate reasoning\n</think>\n2";
+        let parsed = parse_permissive(text, true);
+        assert_eq!(parsed.assistant_content(), Some("\n2".to_string()));
+        assert_eq!(parsed.finish_reason, FinishReason::Stop);
+        assert!(parsed.assistant_tool_calls().is_none());
+    }
+
+    #[test]
+    fn permissive_strips_incomplete_thinking_without_tool_calls() {
+        let text = "<think>\nprivate reasoning";
+        let parsed = parse_permissive(text, true);
+        assert_eq!(parsed.assistant_content(), Some(String::new()));
+        assert_eq!(parsed.finish_reason, FinishReason::Stop);
+        assert!(parsed.assistant_tool_calls().is_none());
+    }
+
+    #[test]
+    fn permissive_strips_unmatched_closing_thinking_prefix() {
+        let text = "private reasoning</think>\n2";
+        let parsed = parse_permissive(text, true);
+        assert_eq!(parsed.assistant_content(), Some("\n2".to_string()));
+        assert_eq!(parsed.finish_reason, FinishReason::Stop);
+        assert!(parsed.assistant_tool_calls().is_none());
+    }
+
+    #[test]
+    fn permissive_does_not_parse_tool_calls_inside_thinking() {
+        let text = "Visible. <think>\n<tool_call>\n{\"name\": \"hidden\", \"arguments\": {}}\n</tool_call>\n</think>\n<tool_call>\n{\"name\": \"actual\", \"arguments\": {}}\n</tool_call>";
+        let parsed = parse_permissive(text, true);
+        assert_eq!(
+            parsed.assistant_content(),
+            Some(
+                "Visible. \n<tool_call>\n{\"name\": \"actual\", \"arguments\": {}}\n</tool_call>"
+                    .to_string()
+            )
+        );
+        assert_eq!(parsed.finish_reason, FinishReason::ToolCalls);
+        let tool_calls = parsed.assistant_tool_calls().unwrap();
+        assert_eq!(tool_calls.len(), 1);
+        match &tool_calls[0] {
+            ChatCompletionMessageToolCalls::Function(tc) => {
+                assert_eq!(tc.function.name, "actual");
             }
             _ => panic!("expected Function variant"),
         }

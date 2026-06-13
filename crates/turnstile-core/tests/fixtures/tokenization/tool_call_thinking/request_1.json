@@ -39,8 +39,7 @@
       {
         "index": 0,
         "message": {
-          "content": "<think>\nThe C++ code works standalone so the problem is in Python packaging. The setup.py probably needs an Extension definition to compile the C++ into a shared library. Let me check and fix it.\n</think>\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"cd /home/user/stringtools && python setup.py build && python setup.py install\"}}\n</tool_call>",
-          "role": "assistant",
+          "content": "\n<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"cd /home/user/stringtools && python setup.py build && python setup.py install\"}}\n</tool_call>",
           "tool_calls": [
             {
               "type": "function",
@@ -51,7 +50,8 @@
               },
               "index": 0
             }
-          ]
+          ],
+          "role": "assistant"
         },
         "finish_reason": "tool_calls"
       }

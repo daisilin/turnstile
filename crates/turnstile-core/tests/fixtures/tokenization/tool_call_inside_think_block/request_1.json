@@ -39,8 +39,7 @@
       {
         "index": 0,
         "message": {
-          "content": "<think>\nLet me think about this. I should use the get_weather tool.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"location\": \"Paris\"}}\n</tool_call>\nYes, that looks right.\n</think>\n\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"location\": \"Paris\"}}\n</tool_call>",
-          "role": "assistant",
+          "content": "\n\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"location\": \"Paris\"}}\n</tool_call>",
           "tool_calls": [
             {
               "type": "function",
@@ -51,7 +50,8 @@
               },
               "index": 0
             }
-          ]
+          ],
+          "role": "assistant"
         },
         "finish_reason": "tool_calls"
       }

@@ -45,6 +45,8 @@ pub use sglang::{GenerateRequest, GenerateResponse, MetaInfo, SamplingParams, Sg
 pub use tool_calls::ResponseParser;
 pub use training::MultimodalTrainingPayloadMode;
 
+const DEFAULT_MAX_TOKENS: u32 = 32;
+
 fn backend_url_from_env() -> String {
     env::var("BACKEND_URL").unwrap_or_else(|_| "http://localhost:30000".to_string())
 }
@@ -61,6 +63,20 @@ fn request_log_path() -> Option<std::path::PathBuf> {
     env::var("TURNSTILE_REQUEST_LOG")
         .ok()
         .map(std::path::PathBuf::from)
+}
+
+fn default_max_tokens_from_env() -> u32 {
+    env::var("TURNSTILE_DEFAULT_MAX_TOKENS")
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .ok()
+                .filter(|tokens| *tokens > 0)
+                .unwrap_or_else(|| {
+                    panic!("TURNSTILE_DEFAULT_MAX_TOKENS must be a positive integer")
+                })
+        })
+        .unwrap_or(DEFAULT_MAX_TOKENS)
 }
 
 fn env_flag(name: &str) -> bool {
@@ -136,6 +152,7 @@ pub(crate) struct AppState {
     pub(crate) request_log_path: Option<std::path::PathBuf>,
     pub(crate) response_metadata: Option<Arc<Mutex<VecDeque<ResponseMetadata>>>>,
     pub(crate) max_model_len: u32,
+    pub(crate) default_max_tokens: u32,
 }
 
 fn is_local_path(model: &str) -> bool {
@@ -291,6 +308,7 @@ fn load_model_with_options(
         request_log_path: req_log_path,
         response_metadata: None,
         max_model_len: u32::MAX,
+        default_max_tokens: default_max_tokens_from_env(),
     }
 }
 
@@ -453,6 +471,7 @@ mod tests {
             request_log_path: request_log_path(),
             response_metadata: None,
             max_model_len: u32::MAX,
+            default_max_tokens: DEFAULT_MAX_TOKENS,
         }
     }
 

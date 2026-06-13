@@ -8,7 +8,7 @@
       },
       {
         "role": "assistant",
-        "content": "private chain of thought</think>\nThe answer is 4."
+        "content": "\nThe answer is 4."
       },
       {
         "role": "user",
@@ -24,7 +24,7 @@
       {
         "index": 0,
         "message": {
-          "content": "repeat answer</think>\nThe answer is still 4.",
+          "content": "\nThe answer is still 4.",
           "role": "assistant"
         },
         "finish_reason": "stop"

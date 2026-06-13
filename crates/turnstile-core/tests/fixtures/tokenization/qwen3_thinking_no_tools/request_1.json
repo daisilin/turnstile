@@ -1,0 +1,147 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-0.6B",
+    "messages": [
+      {
+        "role": "user",
+        "content": "What's 1+1?"
+      }
+    ],
+    "max_tokens": 16,
+    "temperature": 0.0
+  },
+  "response": {
+    "id": "turnstile-fixture-qwen3_thinking_no_tools-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "\n2",
+          "role": "assistant"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-0.6B",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 15,
+      "completion_tokens": 13,
+      "total_tokens": 28
+    }
+  },
+  "input_tokens": [
+    151644,
+    872,
+    198,
+    3838,
+    594,
+    220,
+    16,
+    10,
+    16,
+    30,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "<think>\nI should add one plus one.\n</think>\n2",
+    "output_ids": [
+      151667,
+      198,
+      40,
+      1265,
+      912,
+      825,
+      5519,
+      825,
+      624,
+      151668,
+      198,
+      17,
+      151645
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-qwen3_thinking_no_tools-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 15,
+      "completion_tokens": 13,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          151667,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          40,
+          null
+        ],
+        [
+          -0.1,
+          1265,
+          null
+        ],
+        [
+          -0.1,
+          912,
+          null
+        ],
+        [
+          -0.1,
+          825,
+          null
+        ],
+        [
+          -0.1,
+          5519,
+          null
+        ],
+        [
+          -0.1,
+          825,
+          null
+        ],
+        [
+          -0.1,
+          624,
+          null
+        ],
+        [
+          -0.1,
+          151668,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          17,
+          null
+        ],
+        [
+          -0.1,
+          151645,
+          null
+        ]
+      ]
+    }
+  }
+}

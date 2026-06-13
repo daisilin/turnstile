@@ -807,7 +807,10 @@ async fn call_backend(
     )?;
     tracing::Span::current().record("input_tokens", input_ids.len());
 
-    let requested_max_tokens = req.max_completion_tokens.or(req.max_tokens).unwrap_or(32);
+    let requested_max_tokens = req
+        .max_completion_tokens
+        .or(req.max_tokens)
+        .unwrap_or(state.default_max_tokens);
     let max_new_tokens =
         max_new_tokens_for_group(state, group_id, input_ids.len(), requested_max_tokens)?;
 

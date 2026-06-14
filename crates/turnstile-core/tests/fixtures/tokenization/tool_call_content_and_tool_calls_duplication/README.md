@@ -43,6 +43,3 @@ Strands yields both a text content delta (with `<tool_call>` XML) and separate
 structured toolUse blocks from the same model output. When this message is sent
 back as history in the next request, the chat template serializes both, doubling
 the tool call.
-
-Observed in production: gaudy_perp W&B run `4e37y3xo`, rows 212→213 and
-224→225.

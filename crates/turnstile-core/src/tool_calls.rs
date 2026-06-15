@@ -161,7 +161,7 @@ fn parse_qwen_permissive_tool_calls(text: &str, seeded: bool) -> ParsedOutput {
             }
             search_from = abs_end + "</tool_call>".len();
         } else {
-            search_from = text.len();
+            search_from = content.len();
         }
     }
 
@@ -629,6 +629,24 @@ mod tests {
             }
             _ => panic!("expected Function variant"),
         }
+    }
+
+    #[test]
+    fn unmatched_tool_call_after_stripped_thinking_does_not_panic() {
+        let text = format!(
+            "<think>{}</think>answer\n<tool_call>\n{{\"name\": \"bash\"",
+            "x".repeat(1024)
+        );
+        let expected_content = "answer\n<tool_call>\n{\"name\": \"bash\"";
+
+        let parsed = parse_permissive(&text, true);
+
+        assert_eq!(
+            parsed.assistant_content(),
+            Some(expected_content.to_string())
+        );
+        assert_eq!(parsed.assistant_tool_calls(), None);
+        assert_eq!(parsed.finish_reason, FinishReason::Stop);
     }
 
     #[test]

@@ -26,7 +26,8 @@ Weather in SF and NYC?<|im_end|>
 <|im_start|>user
 <tool_response>
 72F
-</tool_response>
+</tool_response><|im_end|>
+<|im_start|>user
 <tool_response>
 65F
 </tool_response><|im_end|>

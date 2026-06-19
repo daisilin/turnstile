@@ -1,0 +1,169 @@
+{
+  "request": {
+    "model": "Qwen/Qwen3-0.6B",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "What is 2+2?"
+      }
+    ],
+    "max_tokens": 32,
+    "temperature": 0.0
+  },
+  "response": {
+    "id": "turnstile-fixture-window_drop_preserves_thinking-1",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "content": "<think>\nadd two and two\n</think>\nIt is 4.",
+          "role": "assistant"
+        },
+        "finish_reason": "stop",
+        "matched_stop": "<|im_end|>"
+      }
+    ],
+    "created": 1700000000,
+    "model": "Qwen/Qwen3-0.6B",
+    "object": "chat.completion",
+    "usage": {
+      "prompt_tokens": 26,
+      "completion_tokens": 14,
+      "total_tokens": 40
+    }
+  },
+  "input_tokens": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    3838,
+    374,
+    220,
+    17,
+    10,
+    17,
+    30,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "sglang_response": {
+    "text": "<think>\nadd two and two\n</think>\nIt is 4.",
+    "output_ids": [
+      151667,
+      198,
+      718,
+      1378,
+      323,
+      1378,
+      198,
+      151668,
+      198,
+      2132,
+      374,
+      220,
+      19,
+      13
+    ],
+    "meta_info": {
+      "id": "turnstile-fixture-sglang-window_drop_preserves_thinking-1",
+      "finish_reason": {
+        "type": "stop",
+        "matched": "<|im_end|>"
+      },
+      "prompt_tokens": 26,
+      "completion_tokens": 14,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          151667,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          718,
+          null
+        ],
+        [
+          -0.1,
+          1378,
+          null
+        ],
+        [
+          -0.1,
+          323,
+          null
+        ],
+        [
+          -0.1,
+          1378,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151668,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          2132,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          220,
+          null
+        ],
+        [
+          -0.1,
+          19,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ]
+      ]
+    }
+  }
+}

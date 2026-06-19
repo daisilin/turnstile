@@ -17,6 +17,10 @@ For each function call, return a json object with function name and arguments wi
 <|im_start|>user
 What's the weather in SF?<|im_end|>
 <|im_start|>assistant
+<think>
+I should call the weather tool to get current conditions.
+</think>
+
 Let me check that for you.
 <tool_call>
 {"name": "get_weather", "arguments": {"location": "San Francisco"}}

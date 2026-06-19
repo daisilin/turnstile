@@ -1,0 +1,17 @@
+<|im_start|>system
+You are a helpful assistant.<|im_end|>
+<|im_start|>user
+What is 2+2?<|im_end|>
+<|im_start|>assistant
+<think>
+four times ten
+</think>
+
+It is 40.<|im_end|>
+<|im_start|>user
+Now subtract 5.<|im_end|>
+<|im_start|>assistant
+<think>
+forty minus five
+</think>
+It is 35.

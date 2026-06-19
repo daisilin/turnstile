@@ -340,32 +340,6 @@ fn tokenize_text(state: &AppState, text: &str, error_context: &str) -> Result<Ve
     Ok(encoding.get_ids().to_vec())
 }
 
-// Renders the chat template with the given messages/tools and tokenizes the
-// result. Shared by call_backend and the fixture-based tokenization tests so
-// both exercise the same pipeline.
-pub(crate) fn render_and_tokenize(
-    state: &AppState,
-    messages: &NormalizedChatMessages,
-    tools: Option<&serde_json::Value>,
-) -> Result<(String, Vec<u32>, Vec<ProcessedMultimodalData>), AppError> {
-    let prompt = render_chat_template(state, messages, tools, true)?;
-    let image_refs = messages.image_refs();
-    if !image_refs.is_empty() {
-        let Some(processor) = state.processor.as_ref() else {
-            return Err(AppError::BadRequest(
-                "request contains images but no multimodal processor is loaded for this model"
-                    .to_string(),
-            ));
-        };
-        let output = processor.process_images(&image_refs, &state.image_store)?;
-        let (prompt, input_ids) =
-            tokenize_multimodal_prompt(state, &prompt, &output.image_token_counts)?;
-        return Ok((prompt, input_ids, output.processed_multimodal_data));
-    }
-    let input_ids = tokenize_text(state, &prompt, "tokenize error")?;
-    Ok((prompt, input_ids, Vec::new()))
-}
-
 fn expand_qwen_vl_image_placeholders(
     prompt: &str,
     image_token_counts: &[usize],
@@ -570,13 +544,25 @@ fn longest_suffix_prefix_overlap(prefix: &str, suffix: &str, max_len: usize) -> 
         .unwrap_or(0)
 }
 
-fn render_expected_assistant_suffix_and_tokenize(
+// String-only core of the suffix renderer. Given a prefix already rendered as
+// text, return the delta string that `suffix_messages` contribute when rendered
+// as a continuation of that prefix. The fake anchor stands in for "whatever came
+// before"; rendering [anchor, ...suffix] and subtracting the anchor's own
+// rendered envelope yields the suffix's contribution in mid-conversation
+// position. No tokenization or image handling happens here so the same logic can
+// be looped one message at a time (see `render_incrementally_and_tokenize`).
+//
+// `is_last` controls whether the trailing generation prompt
+// (`<|im_start|>assistant\n`) is emitted: the matched-suffix caller always wants
+// it; the incremental loop only wants it after the final message.
+fn render_suffix_prompt(
     state: &AppState,
-    matched_prefix_prompt: &str,
-    matched_prefix_needs_assistant_close: bool,
+    prefix_prompt: &str,
+    prefix_needs_assistant_close: bool,
     suffix_messages: &NormalizedChatMessages,
     tools: Option<&serde_json::Value>,
-) -> Result<(String, Vec<u32>, Vec<ProcessedMultimodalData>), AppError> {
+    is_last: bool,
+) -> Result<String, AppError> {
     let base_messages = fake_suffix_anchor_messages()?;
     let mut extended_messages = base_messages.as_slice().to_vec();
     extended_messages.extend_from_slice(suffix_messages.as_slice());
@@ -584,7 +570,7 @@ fn render_expected_assistant_suffix_and_tokenize(
 
     let base_prompt = render_chat_template(state, &base_messages, tools, false)?;
     let anchor_tail = &base_prompt[find_suffix_anchor_end(&base_prompt)?..];
-    let extended_prompt = render_chat_template(state, &extended_messages, tools, true)?;
+    let extended_prompt = render_chat_template(state, &extended_messages, tools, is_last)?;
     let candidate_suffix = &extended_prompt[find_suffix_anchor_end(&extended_prompt)?..];
     if !candidate_suffix.starts_with(anchor_tail) {
         return Err(AppError::Internal(
@@ -593,13 +579,13 @@ fn render_expected_assistant_suffix_and_tokenize(
     }
 
     let overlap_len =
-        longest_suffix_prefix_overlap(matched_prefix_prompt, candidate_suffix, anchor_tail.len());
+        longest_suffix_prefix_overlap(prefix_prompt, candidate_suffix, anchor_tail.len());
     let suffix_prompt = if overlap_len > 0 {
         candidate_suffix[overlap_len..].to_string()
     } else if !suffix_starts_with_assistant(suffix_messages) {
         // Non-length tool-call stops can already end at their rendered
         // terminator; length stops are the case that must synthesize a close.
-        if matched_prefix_needs_assistant_close {
+        if prefix_needs_assistant_close {
             candidate_suffix.to_string()
         } else {
             candidate_suffix[anchor_tail.trim_end().len()..].to_string()
@@ -622,11 +608,8 @@ fn render_expected_assistant_suffix_and_tokenize(
                     .into(),
             ));
         }
-        let assistant_overlap_len = longest_suffix_prefix_overlap(
-            matched_prefix_prompt,
-            after_anchor_tail,
-            assistant_prompt.len(),
-        );
+        let assistant_overlap_len =
+            longest_suffix_prefix_overlap(prefix_prompt, after_anchor_tail, assistant_prompt.len());
         if assistant_overlap_len == 0 {
             return Err(AppError::Internal(
                 "expected assistant suffix render did not overlap matched prefix".into(),
@@ -634,6 +617,16 @@ fn render_expected_assistant_suffix_and_tokenize(
         }
         after_anchor_tail[assistant_overlap_len..].to_string()
     };
+    Ok(suffix_prompt)
+}
+
+// Tokenize an already-rendered suffix prompt, processing any images it contains.
+// Shared by the matched-suffix path and the incremental from-scratch renderer.
+fn tokenize_suffix_prompt(
+    state: &AppState,
+    suffix_prompt: &str,
+    suffix_messages: &NormalizedChatMessages,
+) -> Result<(String, Vec<u32>, Vec<ProcessedMultimodalData>), AppError> {
     let image_refs = suffix_messages.image_refs();
     if !image_refs.is_empty() {
         let Some(processor) = state.processor.as_ref() else {
@@ -644,7 +637,7 @@ fn render_expected_assistant_suffix_and_tokenize(
         };
         let output = processor.process_images(&image_refs, &state.image_store)?;
         let (suffix_prompt, suffix_tokens) =
-            tokenize_multimodal_prompt(state, &suffix_prompt, &output.image_token_counts)?;
+            tokenize_multimodal_prompt(state, suffix_prompt, &output.image_token_counts)?;
         return Ok((
             suffix_prompt,
             suffix_tokens,
@@ -652,8 +645,60 @@ fn render_expected_assistant_suffix_and_tokenize(
         ));
     }
 
-    let suffix_tokens = tokenize_text(state, &suffix_prompt, "tokenize suffix error")?;
-    Ok((suffix_prompt, suffix_tokens, Vec::new()))
+    let suffix_tokens = tokenize_text(state, suffix_prompt, "tokenize suffix error")?;
+    Ok((suffix_prompt.to_string(), suffix_tokens, Vec::new()))
+}
+
+// Assemble the rendered prompt for `messages_to_append` ONE MESSAGE AT A TIME on
+// top of an already-rendered `base_prefix_prompt`, then tokenize the appended
+// text once. Each message is rendered as a continuation (via the anchor trick),
+// so every assistant message lands in trailing position where chat templates that
+// strip historical reasoning (e.g. Qwen3 thinking) leave its `<think>` intact.
+// This keeps from-scratch renders consistent with the stateful append path
+// instead of stripping CoT in a single wholesale template pass.
+//
+// `base_prefix_prompt` is "" for a pure from-scratch render and the decoded
+// matched-prefix text when appending onto an existing conversation. Only the
+// appended portion (`prompt_so_far[base_prefix_prompt.len()..]`) is tokenized, so
+// the caller can prepend verbatim stored prefix tokens without re-tokenizing them.
+pub(crate) fn render_incrementally_and_tokenize(
+    state: &AppState,
+    base_prefix_prompt: &str,
+    base_needs_assistant_close: bool,
+    messages_to_append: &NormalizedChatMessages,
+    tools: Option<&serde_json::Value>,
+) -> Result<(String, Vec<u32>, Vec<ProcessedMultimodalData>), AppError> {
+    let messages = messages_to_append.as_slice();
+    let mut prompt_so_far = base_prefix_prompt.to_string();
+
+    for (index, message) in messages.iter().enumerate() {
+        let is_last = index + 1 == messages.len();
+        let one_message = NormalizedChatMessages(vec![message.clone()]);
+
+        let delta = if prompt_so_far.is_empty() {
+            // Genuine first message of a from-scratch render: render in true
+            // leading position so the template injects its default system block /
+            // tools preamble. The anchor path would discard that envelope.
+            render_chat_template(state, &one_message, tools, is_last)?
+        } else {
+            // A continuation: append via the anchor trick. needs_assistant_close
+            // only applies at the true seam against stored tokens (the first
+            // appended message), never at synthetic interior seams.
+            let needs_close = index == 0 && base_needs_assistant_close;
+            render_suffix_prompt(
+                state,
+                &prompt_so_far,
+                needs_close,
+                &one_message,
+                tools,
+                is_last,
+            )?
+        };
+        prompt_so_far.push_str(&delta);
+    }
+
+    let appended_prompt = prompt_so_far[base_prefix_prompt.len()..].to_string();
+    tokenize_suffix_prompt(state, &appended_prompt, messages_to_append)
 }
 
 fn prepare_stateful_input(
@@ -710,7 +755,7 @@ fn prepare_stateful_input(
             .decode(&matched.tokens, false)
             .map_err(|e| AppError::Internal(format!("decode matched prefix error: {e}")))?;
         let (suffix_prompt, suffix_tokens, suffix_processed_multimodal_data) =
-            render_expected_assistant_suffix_and_tokenize(
+            render_incrementally_and_tokenize(
                 state,
                 &matched_prefix_prompt,
                 matched.needs_assistant_close,
@@ -743,7 +788,7 @@ fn prepare_stateful_input(
     }
 
     let (prompt, input_ids, processed_multimodal_data) =
-        render_and_tokenize(state, messages, template_tools)?;
+        render_incrementally_and_tokenize(state, "", false, messages, template_tools)?;
     let pending_turn = PendingConversationTurn {
         target: ConversationTarget::New,
         group_id: group_id.0.clone(),

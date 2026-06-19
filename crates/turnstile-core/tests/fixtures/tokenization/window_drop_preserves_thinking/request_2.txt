@@ -1,0 +1,16 @@
+<|im_start|>system
+You are a helpful assistant.<|im_end|>
+<|im_start|>user
+What is 2+2?<|im_end|>
+<|im_start|>assistant
+<think>
+add two and two
+</think>
+It is 4.
+<|im_start|>user
+Now multiply that by 10.<|im_end|>
+<|im_start|>assistant
+<think>
+four times ten
+</think>
+It is 40.

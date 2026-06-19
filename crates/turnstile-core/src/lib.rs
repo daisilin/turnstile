@@ -1197,6 +1197,117 @@ mod tests {
         );
     }
 
+    const QWEN3_THINKING_MODEL: &str = "Qwen/Qwen3-0.6B";
+
+    fn normalized(messages: Vec<serde_json::Value>) -> normalized::NormalizedChatMessages {
+        normalized::NormalizedChatMessages::from(messages)
+    }
+
+    // Seam handling: appending a suffix onto an already-rendered prefix string
+    // (the matched-replay path) must extend it cleanly, with no doubled generation
+    // prompt or dropped separator at the join. The prefix here is the bare
+    // conversation-so-far (ending after the prior assistant turn, no trailing
+    // generation prompt), exactly as the stored prefix tokens decode in production.
+    #[test]
+    fn incremental_append_extends_prefix_cleanly() {
+        let state = load_test_model(MODEL);
+        // From scratch: the full conversation rendered one message at a time.
+        let full = normalized(vec![
+            serde_json::json!({"role": "system", "content": "S"}),
+            serde_json::json!({"role": "user", "content": "Q1"}),
+            serde_json::json!({"role": "assistant", "content": "A1"}),
+            serde_json::json!({"role": "user", "content": "Q2"}),
+        ]);
+        let (from_scratch, _, _) =
+            chat::render_incrementally_and_tokenize(&state, "", false, &full, None).unwrap();
+
+        // The stored prefix decodes to the conversation through the prior assistant
+        // turn (no trailing generation prompt). Append the new user turn onto it.
+        let prefix_prompt = "<|im_start|>system\nS<|im_end|>\n<|im_start|>user\nQ1<|im_end|>\n<|im_start|>assistant\nA1<|im_end|>\n";
+        let suffix = normalized(vec![serde_json::json!({"role": "user", "content": "Q2"})]);
+        let (appended_suffix, _, _) =
+            chat::render_incrementally_and_tokenize(&state, prefix_prompt, false, &suffix, None)
+                .unwrap();
+        let appended = format!("{prefix_prompt}{appended_suffix}");
+
+        assert_eq!(
+            appended, from_scratch,
+            "append onto stored prefix diverged from a from-scratch render"
+        );
+    }
+
+    // A from-scratch render with no explicit system message must still inject the
+    // template's default system block (the anchor path would discard it, so the
+    // first message is rendered in true leading position).
+    #[test]
+    fn incremental_from_scratch_preserves_leading_system() {
+        let state = load_test_model(MODEL);
+        let messages = normalized(vec![serde_json::json!({"role": "user", "content": "Hi"})]);
+        let (prompt, _, _) =
+            chat::render_incrementally_and_tokenize(&state, "", false, &messages, None).unwrap();
+        assert!(
+            prompt.contains("You are Qwen"),
+            "from-scratch render dropped the default system block:\n{prompt}"
+        );
+    }
+
+    // The reason for this whole change: a windowed history where a historical
+    // assistant turn carries reasoning. One-at-a-time rendering keeps it in
+    // trailing position so the Qwen3 thinking template does not strip its <think>.
+    #[test]
+    fn incremental_from_scratch_preserves_historical_thinking() {
+        let state = load_test_model(QWEN3_THINKING_MODEL);
+        let messages = normalized(vec![
+            serde_json::json!({"role": "system", "content": "You are a helpful assistant."}),
+            serde_json::json!({"role": "user", "content": "What is 2+2?"}),
+            serde_json::json!({
+                "role": "assistant",
+                "content": "<think>\nfour times ten\n</think>\nIt is 40."
+            }),
+            serde_json::json!({"role": "user", "content": "Now subtract 5."}),
+        ]);
+
+        let (incremental, _, _) =
+            chat::render_incrementally_and_tokenize(&state, "", false, &messages, None).unwrap();
+        assert!(
+            incremental.contains("four times ten"),
+            "incremental render stripped historical reasoning:\n{incremental}"
+        );
+    }
+
+    // One-at-a-time rendering does not merge consecutive tool responses (each lands
+    // in its own block). Documents the accepted divergence from sglang's merge.
+    #[test]
+    fn incremental_does_not_merge_consecutive_tool_messages() {
+        let state = load_test_model(MODEL);
+        let messages = normalized(vec![
+            serde_json::json!({"role": "user", "content": "weather?"}),
+            serde_json::json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {"type": "function", "id": "c1", "function": {"name": "get", "arguments": "{}"}},
+                    {"type": "function", "id": "c2", "function": {"name": "get", "arguments": "{}"}}
+                ]
+            }),
+            serde_json::json!({"role": "tool", "tool_call_id": "c1", "content": "72F"}),
+            serde_json::json!({"role": "tool", "tool_call_id": "c2", "content": "65F"}),
+        ]);
+        let (prompt, _, _) =
+            chat::render_incrementally_and_tokenize(&state, "", false, &messages, None).unwrap();
+        // Two separate tool-response blocks => two openers for them. The whole
+        // prompt has the system+user opener plus one per tool response.
+        assert_eq!(
+            prompt.matches("<tool_response>").count(),
+            2,
+            "expected two tool_response blocks:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("</tool_response><|im_end|>\n<|im_start|>user\n<tool_response>"),
+            "consecutive tool responses should render as separate blocks:\n{prompt}"
+        );
+    }
+
     #[test]
     fn multimodal_tokenization_fixtures_cover_all_payload_modes() {
         let mut modes = Vec::new();

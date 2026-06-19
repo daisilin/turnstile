@@ -325,7 +325,12 @@ pub fn render_prompt_and_tokens(
     let state = load_model(&req.model, noop_backend());
     let group_id = crate::GroupId("fixture".to_string());
     let (messages, tools) = chat::serialize_request_for_template(&state, &group_id, req)?;
-    let (prompt, input_tokens, _) = chat::render_and_tokenize(&state, &messages, tools.as_ref())?;
+    // Render the way production does (one message at a time) so regenerated
+    // fixtures match the live pipeline. The regenerator's /tokenize check still
+    // holds: it compares the local and sglang tokenizations of this same prompt
+    // string, not the render strategy.
+    let (prompt, input_tokens, _) =
+        chat::render_incrementally_and_tokenize(&state, "", false, &messages, tools.as_ref())?;
     Ok((prompt, input_tokens))
 }
 

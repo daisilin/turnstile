@@ -76,9 +76,9 @@
     "model": "Qwen/Qwen2.5-0.5B-Instruct",
     "object": "chat.completion",
     "usage": {
-      "prompt_tokens": 247,
+      "prompt_tokens": 252,
       "completion_tokens": 27,
-      "total_tokens": 274
+      "total_tokens": 279
     }
   },
   "input_tokens": [
@@ -311,7 +311,12 @@
     522,
     14172,
     9655,
-    397,
+    29,
+    151645,
+    198,
+    151644,
+    872,
+    198,
     27,
     14172,
     9655,
@@ -367,7 +372,7 @@
         "type": "stop",
         "matched": "<|im_end|>"
       },
-      "prompt_tokens": 247,
+      "prompt_tokens": 252,
       "completion_tokens": 27,
       "cached_tokens": 0,
       "weight_version": "default",

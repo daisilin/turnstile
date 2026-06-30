@@ -491,11 +491,13 @@ async fn max_trajectory_tokens_caps_backend_generation() {
 }
 
 #[tokio::test]
-async fn max_trajectory_tokens_rejects_when_input_exhausts_budget() {
+async fn max_trajectory_tokens_rejects_with_sglang_context_window_error_contract() {
     let backend = create_mock_backend();
     let (_handle, base_url) = start_server(backend.clone()).await;
 
-    let group = create_group_with_max_trajectory_tokens(&base_url, Some(1)).await;
+    let max_trajectory_tokens = 1;
+    let group =
+        create_group_with_max_trajectory_tokens(&base_url, Some(max_trajectory_tokens)).await;
     let body = serde_json::json!({
         "model": "Qwen/Qwen2.5-0.5B-Instruct",
         "messages": [{"role": "user", "content": "Hi"}],
@@ -511,11 +513,30 @@ async fn max_trajectory_tokens_rejects_when_input_exhausts_budget() {
     assert_eq!(resp.status(), 400);
     let data: serde_json::Value = resp.json().await.expect("response should be json");
     assert_eq!(data["error"]["type"], "bad_request");
+    let message = data["error"]["message"]
+        .as_str()
+        .expect("error message should be a string");
+
+    // Turnstile rejects max_trajectory_tokens overflows before forwarding to
+    // SGLang. OpenHands only recovers with condensation when LiteLLM classifies
+    // the provider error as ContextWindowExceededError, so this local rejection
+    // deliberately mirrors SGLang's input-too-long chat-completions wording:
+    //
+    //   The input ({input_tokens} tokens) is longer than the model's context
+    //   length ({context_length} tokens).
+    //
+    let suffix = format!(
+        " tokens) is longer than the model's context length ({max_trajectory_tokens} tokens)."
+    );
+    let input_token_count = message
+        .strip_prefix("The input (")
+        .and_then(|s| s.strip_suffix(&suffix))
+        .unwrap_or_else(|| panic!("unexpected context-window error message: {message}"))
+        .parse::<usize>()
+        .expect("input token count should be numeric");
     assert!(
-        data["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("max_trajectory_tokens")
+        input_token_count >= max_trajectory_tokens as usize,
+        "input token count {input_token_count} should exceed max_trajectory_tokens {max_trajectory_tokens}"
     );
     assert!(
         backend.requests().is_empty(),

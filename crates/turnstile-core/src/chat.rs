@@ -826,7 +826,7 @@ fn max_new_tokens_for_group(
     let max_trajectory_tokens = max_trajectory_tokens as usize;
     if input_token_count >= max_trajectory_tokens {
         return Err(AppError::BadRequest(format!(
-            "input token count {input_token_count} reaches max_trajectory_tokens {max_trajectory_tokens}"
+            "The input ({input_token_count} tokens) is longer than the model's context length ({max_trajectory_tokens} tokens)."
         )));
     }
 

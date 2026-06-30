@@ -6,10 +6,17 @@ fn turnstile_url() -> String {
 }
 
 async fn create_group(base: &str) -> String {
+    create_group_with_max_trajectory_tokens(base, None).await
+}
+
+async fn create_group_with_max_trajectory_tokens(
+    base: &str,
+    max_trajectory_tokens: Option<u32>,
+) -> String {
     let resp = reqwest::Client::new()
         .post(format!("{base}/v1/create_group"))
         .json(&serde_json::json!({
-            "max_trajectory_tokens": null
+            "max_trajectory_tokens": max_trajectory_tokens
         }))
         .send()
         .await
@@ -692,6 +699,40 @@ async fn max_tokens_exceeding_model_len_is_capped_and_succeeds() {
         .expect("turnstile not reachable");
 
     assert_eq!(resp.status(), 200);
+}
+
+#[tokio::test]
+async fn exhausted_max_trajectory_tokens_returns_sglang_context_window_error() {
+    let base = turnstile_url();
+    let group = create_group_with_max_trajectory_tokens(&base, Some(1)).await;
+    let url = format!("{base}/group/{group}/v1/chat/completions");
+    let body = serde_json::json!({
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 8
+    });
+
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .expect("turnstile not reachable");
+    assert_eq!(resp.status(), 400);
+
+    let data: serde_json::Value = resp.json().await.expect("response should be json");
+    assert_eq!(data["error"]["type"], "bad_request");
+    let message = data["error"]["message"]
+        .as_str()
+        .expect("error message should be a string");
+    // This intentionally mirrors SGLang's input-too-long chat-completions
+    // wording; LiteLLM/OpenHands classify that phrase as context-window
+    // overflow and trigger condensation-based recovery.
+    assert!(message.starts_with("The input ("));
+    assert!(
+        message.ends_with(" tokens) is longer than the model's context length (1 tokens)."),
+        "unexpected error message: {message}"
+    );
 }
 
 #[tokio::test]

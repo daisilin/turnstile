@@ -17,6 +17,7 @@ from sglang_import_shim import SglangChatApi, load_sglang_chat_api
 
 SGLANG_TOOL_CALL_PARSERS: dict[str, str] = {
     "qwen_sglang": "qwen",
+    "glm45_sglang": "glm45",
 }
 # Keep this named because zero reasoning-token normalization below is valid
 # only for the same reasoning parser setting used by SGLang's response builder.

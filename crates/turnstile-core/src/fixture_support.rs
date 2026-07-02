@@ -43,6 +43,10 @@ pub const MODEL_CONFIGS: &[FixtureModelConfig] = &[
         alias: "qwen3_vl_32b_thinking",
         hf_id: "Qwen/Qwen3-VL-32B-Thinking",
     },
+    FixtureModelConfig {
+        alias: "glm4_5_air",
+        hf_id: "zai-org/GLM-4.5-Air",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -323,7 +327,7 @@ pub fn render_prompt_and_tokens(
     req: &CreateChatCompletionRequest,
 ) -> Result<(String, Vec<u32>), AppError> {
     let state = load_model(&req.model, noop_backend());
-    let group_id = crate::GroupId("fixture".to_string());
+    let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
     let (messages, tools) = chat::serialize_request_for_template(&state, &group_id, req)?;
     // Render the way production does (one message at a time) so regenerated
     // fixtures match the live pipeline. The regenerator's /tokenize check still
@@ -332,6 +336,44 @@ pub fn render_prompt_and_tokens(
     let (prompt, input_tokens, _) =
         chat::render_incrementally_and_tokenize(&state, "", false, &messages, tools.as_ref())?;
     Ok((prompt, input_tokens))
+}
+
+/// Render a turn's prompt the way Turnstile actually serves it: by replaying the
+/// previous fixture turns into a conversation and matching the longest prefix,
+/// then rendering only the new suffix. This preserves the exact generated tokens
+/// of earlier turns instead of re-rendering history statelessly — which matters
+/// for models like GLM-4.5 whose template injects an empty `<think></think>`
+/// block when rendering a historical assistant message from structured fields.
+pub fn render_prompt_and_tokens_for_regeneration(
+    previous_fixtures: &[RequestFixture],
+    settings: FixtureSettings,
+    req: &CreateChatCompletionRequest,
+) -> Result<(String, Vec<u32>), AppError> {
+    let state = load_model(&req.model, noop_backend());
+    let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
+    let (messages, match_tools) = chat::normalize_request_for_matching(&state, &group_id, req)?;
+    let (_, template_tools) = chat::serialize_request_for_template(&state, &group_id, req)?;
+
+    let mut conversations = ConversationStore::default();
+    for fixture in previous_fixtures {
+        append_fixture_turn_to_conversations(&mut conversations, &state, fixture, settings);
+    }
+
+    // Match against the fixtures-derived conversation store, then run the exact
+    // same stateful prompt assembly the production server uses. Sharing
+    // `stateful_input_from_match` guarantees regenerated fixtures are produced by
+    // the same code that serves them, so they cannot silently drift.
+    let matched = conversations.find_longest_prefix(
+        FIXTURE_GROUP_ID,
+        &req.model,
+        match_tools.as_ref(),
+        state.model_chat_format,
+        settings.response_parser,
+        &messages,
+    );
+    let stateful_input =
+        chat::stateful_input_from_match(&state, matched, &messages, template_tools.as_ref())?;
+    Ok((stateful_input.prompt, stateful_input.input_ids))
 }
 
 pub fn decode_tokens(
@@ -432,7 +474,10 @@ pub fn expected_response(
         .finish_reason
         .as_ref()
         .and_then(chat::sglang_finish_reason_override);
-    let matched_stop = if settings.response_parser == crate::ResponseParser::QwenSglang {
+    let matched_stop = if matches!(
+        settings.response_parser,
+        crate::ResponseParser::QwenSglang | crate::ResponseParser::Glm45Sglang
+    ) {
         sglang_response
             .meta_info
             .finish_reason
@@ -449,7 +494,6 @@ pub fn expected_response(
             &text,
             input_tokens.len() as u32,
             output_tokens.len() as u32,
-            state.model_chat_format,
             settings.response_parser,
             req.tools.as_deref(),
             req.tool_choice.as_ref(),
@@ -457,6 +501,7 @@ pub fn expected_response(
             finish_reason_override,
         ),
         matched_stop.as_ref(),
+        req.tools.as_deref(),
     )
     .map_err(|e| format!("response serialization error: {e}"))
 }
@@ -499,11 +544,117 @@ pub fn output_logprobs_for_response(response: &GenerateResponse) -> Vec<f64> {
         .unwrap_or_else(|e| panic!("invalid fixture sglang_response logprobs: {e}"))
 }
 
+const FIXTURE_GROUP_ID: &str = "fixture";
+
+/// Replay a single recorded fixture turn into `conversations`, matching it onto
+/// the longest existing prefix (so multi-turn cases reuse the prior turn's
+/// exact generated tokens rather than re-rendering history statelessly).
+fn append_fixture_turn_to_conversations(
+    conversations: &mut ConversationStore,
+    state: &crate::AppState,
+    fixture: &RequestFixture,
+    settings: FixtureSettings,
+) {
+    let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
+    let request: CreateChatCompletionRequest = serde_json::from_value(fixture.request.clone())
+        .unwrap_or_else(|e| {
+            panic!("fixture request should match CreateChatCompletionRequest: {e}")
+        });
+    let (messages, tools) = chat::normalize_request_for_matching(state, &group_id, &request)
+        .unwrap_or_else(|e| panic!("fixture request should normalize: {e}"));
+    let response = parse_sglang_response(fixture);
+    let output_logprobs = output_logprobs_for_response(&response);
+    let output_text = decode_tokens(&request.model, &response.output_ids, true)
+        .unwrap_or_else(|e| panic!("fixture output should decode: {e}"));
+    let mut parsed_output = parse_tool_calls(
+        &output_text,
+        ResponseParseContext {
+            response_parser: settings.response_parser,
+            tools: request.tools.as_deref(),
+            tool_choice: request.tool_choice.as_ref(),
+            history_tool_calls_count: 0,
+            seeded: true,
+        },
+    );
+    let finish_reason_override = response
+        .meta_info
+        .finish_reason
+        .as_ref()
+        .and_then(chat::sglang_finish_reason_override);
+    if let Some(finish_reason) = finish_reason_override {
+        parsed_output.finish_reason = finish_reason;
+    }
+    let output_resumable = true;
+    let output_needs_assistant_close =
+        matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
+
+    let metadata = || ConversationMetadata {
+        group_id: FIXTURE_GROUP_ID.to_string(),
+        model: request.model.clone(),
+        tools: tools.clone(),
+        model_chat_format: state.model_chat_format,
+        response_parser: settings.response_parser,
+    };
+    let turn = |input_messages, input_tokens| CompletedConversationTurn {
+        input_messages,
+        input_tokens,
+        input_processed_multimodal_data: Vec::new(),
+        output_messages: parsed_output.messages.clone(),
+        output_tokens: response.output_ids.clone(),
+        logprobs: output_logprobs.clone(),
+        routed_experts: response
+            .meta_info
+            .routed_experts
+            .as_deref()
+            .map(decode_fixture_routed_experts),
+        weight_version: response.meta_info.weight_version.clone(),
+        output_resumable,
+        output_needs_assistant_close,
+        timestamp: FIXTURE_CREATED as u64,
+    };
+
+    let matched = conversations.find_longest_prefix(
+        FIXTURE_GROUP_ID,
+        &request.model,
+        tools.as_ref(),
+        state.model_chat_format,
+        settings.response_parser,
+        &messages,
+    );
+
+    if let Some(matched) = matched {
+        let suffix_messages = messages.suffix_from(matched.prefix_len);
+        let suffix_tokens = if suffix_messages.is_empty() {
+            Vec::new()
+        } else {
+            assert!(
+                fixture.input_tokens.starts_with(&matched.tokens),
+                "fixture input tokens should replay the normalized message prefix"
+            );
+            fixture.input_tokens[matched.tokens.len()..].to_vec()
+        };
+        if !conversations.append_turn_with_routed_experts_mode(
+            matched.id,
+            turn(suffix_messages, suffix_tokens),
+            settings.routed_experts_mode,
+        ) {
+            conversations.start_conversation(
+                metadata(),
+                turn(messages.clone(), fixture.input_tokens.clone()),
+            );
+        }
+    } else {
+        conversations.start_conversation(
+            metadata(),
+            turn(messages.clone(), fixture.input_tokens.clone()),
+        );
+    }
+}
+
 fn training_sequences_for_fixtures(
     fixtures: &[RequestFixture],
     settings: FixtureSettings,
 ) -> Vec<training::TrainingSequence> {
-    const FIXTURE_GROUP_ID: &str = "fixture";
     let mut conversations = ConversationStore::default();
     let model = fixtures
         .first()
@@ -511,103 +662,9 @@ fn training_sequences_for_fixtures(
         .and_then(|model| model.as_str())
         .expect("fixture set should include at least one request with a model");
     let state = load_model(model, noop_backend());
-    let group_id = crate::GroupId(FIXTURE_GROUP_ID.to_string());
 
     for fixture in fixtures {
-        let request: CreateChatCompletionRequest = serde_json::from_value(fixture.request.clone())
-            .unwrap_or_else(|e| {
-                panic!("fixture request should match CreateChatCompletionRequest: {e}")
-            });
-        let (messages, tools) = chat::normalize_request_for_matching(&state, &group_id, &request)
-            .unwrap_or_else(|e| panic!("fixture request should normalize: {e}"));
-        let response = parse_sglang_response(fixture);
-        let output_logprobs = output_logprobs_for_response(&response);
-        let output_text = decode_tokens(&request.model, &response.output_ids, true)
-            .unwrap_or_else(|e| panic!("fixture output should decode: {e}"));
-        let mut parsed_output = parse_tool_calls(
-            &output_text,
-            ResponseParseContext {
-                response_parser: settings.response_parser,
-                model_chat_format: state.model_chat_format,
-                tools: request.tools.as_deref(),
-                tool_choice: request.tool_choice.as_ref(),
-                history_tool_calls_count: 0,
-                seeded: true,
-            },
-        );
-        let finish_reason_override = response
-            .meta_info
-            .finish_reason
-            .as_ref()
-            .and_then(chat::sglang_finish_reason_override);
-        if let Some(finish_reason) = finish_reason_override {
-            parsed_output.finish_reason = finish_reason;
-        }
-        let output_resumable = true;
-        let output_needs_assistant_close =
-            matches!(finish_reason_override.as_ref(), Some(FinishReason::Length));
-
-        let metadata = || ConversationMetadata {
-            group_id: FIXTURE_GROUP_ID.to_string(),
-            model: request.model.clone(),
-            tools: tools.clone(),
-            model_chat_format: state.model_chat_format,
-            response_parser: settings.response_parser,
-        };
-        let turn = |input_messages, input_tokens| CompletedConversationTurn {
-            input_messages,
-            input_tokens,
-            input_processed_multimodal_data: Vec::new(),
-            output_messages: parsed_output.messages.clone(),
-            output_tokens: response.output_ids.clone(),
-            logprobs: output_logprobs.clone(),
-            routed_experts: response
-                .meta_info
-                .routed_experts
-                .as_deref()
-                .map(decode_fixture_routed_experts),
-            weight_version: response.meta_info.weight_version.clone(),
-            output_resumable,
-            output_needs_assistant_close,
-            timestamp: FIXTURE_CREATED as u64,
-        };
-
-        let matched = conversations.find_longest_prefix(
-            FIXTURE_GROUP_ID,
-            &request.model,
-            tools.as_ref(),
-            state.model_chat_format,
-            settings.response_parser,
-            &messages,
-        );
-
-        if let Some(matched) = matched {
-            let suffix_messages = messages.suffix_from(matched.prefix_len);
-            let suffix_tokens = if suffix_messages.is_empty() {
-                Vec::new()
-            } else {
-                assert!(
-                    fixture.input_tokens.starts_with(&matched.tokens),
-                    "fixture input tokens should replay the normalized message prefix"
-                );
-                fixture.input_tokens[matched.tokens.len()..].to_vec()
-            };
-            if !conversations.append_turn_with_routed_experts_mode(
-                matched.id,
-                turn(suffix_messages, suffix_tokens),
-                settings.routed_experts_mode,
-            ) {
-                conversations.start_conversation(
-                    metadata(),
-                    turn(messages.clone(), fixture.input_tokens.clone()),
-                );
-            }
-        } else {
-            conversations.start_conversation(
-                metadata(),
-                turn(messages.clone(), fixture.input_tokens.clone()),
-            );
-        }
+        append_fixture_turn_to_conversations(&mut conversations, &state, fixture, settings);
     }
 
     training::sequences_for_group(

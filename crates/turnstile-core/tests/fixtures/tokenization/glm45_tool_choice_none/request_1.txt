@@ -1,0 +1,7 @@
+[gMASK]<sop><|user|>
+What's the weather in Berlin?<|assistant|>
+<think>The user wants the weather in Berlin.</think>
+<tool_call>get_weather
+<arg_key>location</arg_key>
+<arg_value>Berlin</arg_value>
+</tool_call><|endoftext|>

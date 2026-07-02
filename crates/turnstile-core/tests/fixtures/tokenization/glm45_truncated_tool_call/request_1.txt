@@ -1,0 +1,25 @@
+[gMASK]<sop><|system|>
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Get the current weather for a location.", "name": "get_weather", "parameters": {"type": "object", "properties": {"location": {"type": "string", "description": "City name"}, "days": {"type": "number", "description": "Forecast horizon in days"}}, "required": ["location"]}, "strict": false}}
+{"type": "function", "function": {"description": "Add two numbers", "name": "add", "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}, "strict": false}}
+</tools>
+
+For each function call, output the function name and arguments within the following XML format:
+<tool_call>{function-name}
+<arg_key>{arg-key-1}</arg_key>
+<arg_value>{arg-value-1}</arg_value>
+<arg_key>{arg-key-2}</arg_key>
+<arg_value>{arg-value-2}</arg_value>
+...
+</tool_call><|user|>
+Get the weather in Oslo.<|assistant|>
+<think>The user is asking for the weather in Oslo. I will call the get_weather function with location Oslo.</think>
+I'll get the weather for Oslo.
+<tool_call>get_weather
+<arg_key>location</arg_key>
+<arg_value>Oslo

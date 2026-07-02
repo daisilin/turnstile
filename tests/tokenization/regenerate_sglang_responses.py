@@ -16,6 +16,7 @@ from sglang_import_shim import SglangChatApi, load_sglang_chat_api
 FIXTURE_CREATED = 1_700_000_000
 SGLANG_TOOL_CALL_PARSERS = {
     "qwen_sglang": "qwen",
+    "glm45_sglang": "glm45",
 }
 # Keep this named because zero reasoning-token normalization below is valid
 # only for the same reasoning parser setting used by SGLang's response builder.

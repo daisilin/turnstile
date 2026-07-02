@@ -5,8 +5,8 @@ use turnstile_core::fixture_support::{
     FixtureCase, LoadedRequestFixture, RequestFixture, backend_url_for_alias, decoded_fixture_text,
     expected_response, fixtures_dir, generate_request_for_chat, image_data_for_chat,
     load_fixture_cases, model_config_for_model, output_logprobs_for_response_checked,
-    render_prompt_and_tokens, request_fixture_path, scaffold_request_fixture, write_pretty_json,
-    write_request_fixture, write_training_fixture,
+    render_prompt_and_tokens, render_prompt_and_tokens_for_regeneration, request_fixture_path,
+    scaffold_request_fixture, write_pretty_json, write_request_fixture, write_training_fixture,
 };
 use turnstile_core::sglang::GenerateResponse;
 
@@ -29,10 +29,10 @@ enum Command {
 
 fn usage() -> &'static str {
     "Usage:
-  cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- [regenerate] [--case CASE]
-  cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- refresh [--case CASE] [--retokenize]
-  cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- validate [--case CASE]
-  cargo run -p turnstile-core --bin regenerate_tokenization_fixtures -- new --case CASE --from request.json
+  cargo run -p turnstile-core --example regenerate_tokenization_fixtures -- [regenerate] [--case CASE]
+  cargo run -p turnstile-core --example regenerate_tokenization_fixtures -- refresh [--case CASE] [--retokenize]
+  cargo run -p turnstile-core --example regenerate_tokenization_fixtures -- validate [--case CASE]
+  cargo run -p turnstile-core --example regenerate_tokenization_fixtures -- new --case CASE --from request.json
 
 Environment:
   CASE=<case>                       default case filter for regenerate/validate
@@ -174,6 +174,7 @@ async fn response_json(
 async fn regenerate_turn(
     client: &reqwest::Client,
     case: &str,
+    previous_fixtures: &[RequestFixture],
     settings: turnstile_core::fixture_support::FixtureSettings,
     turn: LoadedRequestFixture,
 ) -> Result<RequestFixture, String> {
@@ -185,8 +186,9 @@ async fn regenerate_turn(
         request,
     } = turn;
 
-    let (prompt, local_input_tokens) = render_prompt_and_tokens(&request)
-        .map_err(|e| format!("[{case}/{name}] rendering prompt: {e}"))?;
+    let (prompt, local_input_tokens) =
+        render_prompt_and_tokens_for_regeneration(previous_fixtures, settings, &request)
+            .map_err(|e| format!("[{case}/{name}] rendering prompt: {e}"))?;
     let cfg = model_config_for_model(&request.model)
         .ok_or_else(|| format!("[{case}/{name}] unknown model {}", request.model))?;
     let backend_url = backend_url_for_alias(cfg.alias);
@@ -266,7 +268,8 @@ async fn regenerate(only_case: Option<String>) -> Result<(), String> {
         let mut regenerated = Vec::new();
         let settings = case.settings;
         for turn in case.requests {
-            regenerated.push(regenerate_turn(&client, &case.name, settings, turn).await?);
+            regenerated
+                .push(regenerate_turn(&client, &case.name, &regenerated, settings, turn).await?);
         }
         write_training_fixture(&case.dir, &case.name, &regenerated, settings);
     }

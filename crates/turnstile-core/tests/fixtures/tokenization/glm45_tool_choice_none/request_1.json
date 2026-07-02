@@ -1,0 +1,269 @@
+{
+  "request": {
+    "model": "zai-org/GLM-4.5-Air",
+    "messages": [
+      {
+        "role": "user",
+        "content": "What's the weather in Berlin?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Get the current weather for a location.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "location": {
+                "type": "string",
+                "description": "City name"
+              },
+              "days": {
+                "type": "number",
+                "description": "Forecast horizon in days"
+              }
+            },
+            "required": [
+              "location"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "add",
+          "description": "Add two numbers",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "a": {
+                "type": "number"
+              },
+              "b": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "none"
+  },
+  "response": {
+    "id": "turnstile-fixture-glm45_tool_choice_none-1",
+    "object": "chat.completion",
+    "created": 1700000000,
+    "model": "zai-org/GLM-4.5-Air",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "\n<think>The user wants the weather in Berlin.</think>\n<tool_call>get_weather\n<arg_key>location</arg_key>\n<arg_value>Berlin</arg_value>\n</tool_call>"
+        },
+        "finish_reason": "stop",
+        "matched_stop": 151329
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 12,
+      "total_tokens": 38,
+      "completion_tokens": 26
+    }
+  },
+  "input_tokens": [
+    151331,
+    151333,
+    151336,
+    198,
+    3838,
+    594,
+    279,
+    9101,
+    304,
+    19808,
+    30,
+    151337
+  ],
+  "sglang_response": {
+    "text": "\n<think>The user wants the weather in Berlin.</think>\n<tool_call>get_weather\n<arg_key>location</arg_key>\n<arg_value>Berlin</arg_value>\n</tool_call>",
+    "output_ids": [
+      198,
+      151350,
+      785,
+      1196,
+      6801,
+      279,
+      9101,
+      304,
+      19808,
+      13,
+      151351,
+      198,
+      151352,
+      455,
+      68852,
+      198,
+      151356,
+      2527,
+      151357,
+      198,
+      151358,
+      93615,
+      151359,
+      198,
+      151353,
+      151329
+    ],
+    "meta_info": {
+      "id": "glm45-feigned-glm45_tool_choice_none",
+      "finish_reason": {
+        "type": "stop",
+        "matched": 151329
+      },
+      "prompt_tokens": 12,
+      "completion_tokens": 26,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151350,
+          null
+        ],
+        [
+          -0.1,
+          785,
+          null
+        ],
+        [
+          -0.1,
+          1196,
+          null
+        ],
+        [
+          -0.1,
+          6801,
+          null
+        ],
+        [
+          -0.1,
+          279,
+          null
+        ],
+        [
+          -0.1,
+          9101,
+          null
+        ],
+        [
+          -0.1,
+          304,
+          null
+        ],
+        [
+          -0.1,
+          19808,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151351,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151352,
+          null
+        ],
+        [
+          -0.1,
+          455,
+          null
+        ],
+        [
+          -0.1,
+          68852,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151356,
+          null
+        ],
+        [
+          -0.1,
+          2527,
+          null
+        ],
+        [
+          -0.1,
+          151357,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151358,
+          null
+        ],
+        [
+          -0.1,
+          93615,
+          null
+        ],
+        [
+          -0.1,
+          151359,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151353,
+          null
+        ],
+        [
+          -0.1,
+          151329,
+          null
+        ]
+      ]
+    }
+  }
+}

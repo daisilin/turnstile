@@ -10,6 +10,7 @@ MODEL_CONFIGS: dict[str, str] = {
     "qwen3_0_6b": "Qwen/Qwen3-0.6B",
     "qwen3_vl_2b_instruct": "Qwen/Qwen3-VL-2B-Instruct",
     "qwen3_vl_32b_thinking": "Qwen/Qwen3-VL-32B-Thinking",
+    "glm4_5_air": "zai-org/GLM-4.5-Air",
 }
 
 FIXTURES_DIR = (
@@ -30,6 +31,7 @@ def get_processor(hf_id: str) -> Any:
         if hf_id in {
             "Qwen/Qwen3-VL-2B-Instruct",
             "Qwen/Qwen3-VL-32B-Thinking",
+            "zai-org/GLM-4.5-Air",
         }:
             _processor_cache[hf_id] = AutoTokenizer.from_pretrained(
                 hf_id,

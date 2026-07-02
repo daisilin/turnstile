@@ -2079,6 +2079,7 @@ dependencies = [
  "hf-hub",
  "minijinja",
  "pyo3",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

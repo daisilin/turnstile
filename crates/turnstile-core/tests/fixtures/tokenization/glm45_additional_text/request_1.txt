@@ -1,0 +1,24 @@
+[gMASK]<sop><|system|>
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Get the current weather for a location.", "name": "get_weather", "parameters": {"type": "object", "properties": {"location": {"type": "string", "description": "City name"}, "days": {"type": "number", "description": "Forecast horizon in days"}}, "required": ["location"]}, "strict": false}}
+{"type": "function", "function": {"description": "Add two numbers", "name": "add", "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}, "strict": false}}
+</tools>
+
+For each function call, output the function name and arguments within the following XML format:
+<tool_call>{function-name}
+<arg_key>{arg-key-1}</arg_key>
+<arg_value>{arg-value-1}</arg_value>
+<arg_key>{arg-key-2}</arg_key>
+<arg_value>{arg-value-2}</arg_value>
+...
+</tool_call><|user|>
+In one sentence and WITHOUT calling any tools, explain what a primary color is.<|assistant|>
+<think>The user is asking me to explain what a primary color is in one sentence without using any tools. This is a straightforward question about color theory that doesn't require the weather or math functions I have available. I should provide a simple, accurate definition of primary colors.
+
+Primary colors are colors that cannot be created by mixing other colors together, and they serve as the foundation for creating all other colors in a color system.</think>
+A primary color is a color that cannot be created by mixing other colors together and serves as the foundation for creating all other colors in a color system.<|user|>

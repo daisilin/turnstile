@@ -1,0 +1,32 @@
+[gMASK]<sop><|system|>
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Get the current weather for a location.", "name": "get_weather", "parameters": {"type": "object", "properties": {"location": {"type": "string", "description": "City name"}, "days": {"type": "number", "description": "Forecast horizon in days"}}, "required": ["location"]}, "strict": false}}
+{"type": "function", "function": {"description": "Add two numbers", "name": "add", "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}, "strict": false}}
+</tools>
+
+For each function call, output the function name and arguments within the following XML format:
+<tool_call>{function-name}
+<arg_key>{arg-key-1}</arg_key>
+<arg_value>{arg-value-1}</arg_value>
+<arg_key>{arg-key-2}</arg_key>
+<arg_value>{arg-value-2}</arg_value>
+...
+</tool_call><|user|>
+Use a tool to get the weather in San Francisco. Think first.<|assistant|>
+<think>The user is asking me to get the weather in San Francisco. I have access to a weather function called "getWeather" that takes:
+- location (required): City name
+- days (optional): forecast horizon in days
+
+The user specified San Francisco as the location, which is a valid city name. They didn't specify the number of days, but that's an optional parameter, so I don't need to ask for it or make a value up. I can proceed with just the location parameter.
+
+Let me call the weather function for San Francisco.</think>
+I'll get the weather information for San Francisco using the weather tool.
+<tool_call>get weather
+<arg_key>location</arg_key>
+<arg_value>San Francisco</arg_value>
+</tool_call><|observation|>

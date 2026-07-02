@@ -1,0 +1,39 @@
+[gMASK]<sop><|system|>
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"description": "Get the current weather for a location.", "name": "get_weather", "parameters": {"type": "object", "properties": {"location": {"type": "string", "description": "City name"}, "days": {"type": "number", "description": "Forecast horizon in days"}}, "required": ["location"]}, "strict": false}}
+{"type": "function", "function": {"description": "Add two numbers", "name": "add", "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}, "strict": false}}
+</tools>
+
+For each function call, output the function name and arguments within the following XML format:
+<tool_call>{function-name}
+<arg_key>{arg-key-1}</arg_key>
+<arg_value>{arg-value-1}</arg_value>
+<arg_key>{arg-key-2}</arg_key>
+<arg_value>{arg-value-2}</arg_value>
+...
+</tool_call><|user|>
+Use the add tool to add 2 and 3.<|assistant|>
+<think>The user is asking me to use the add tool to add 2 and 3. I have access to a function called "add" that takes two parameters "a" and "b", both of which are numbers. The user has provided the values 2 and 3, so I have all the required parameters to make this function call.</think>
+I'll use the add tool to add 2 and 3 for you.
+<tool_call>add
+<arg_key>a</arg_key>
+<arg_value>2</arg_value>
+<arg_key>b</arg_key>
+<arg_value>3</arg_value>
+</tool_call><|observation|><|observation|>
+<tool_response>
+5
+</tool_response><|user|>
+Now add 10 to that result using the add tool.<|assistant|>
+<think>The user wants me to add 10 to the previous result. The previous result was 5, so I need to add 10 + 5 = 15. I'll use the add function with a=10 and b=5.</think>
+<tool_call>add
+<arg_key>a</arg_key>
+<arg_value>10</arg_value>
+<arg_key>b</arg_key>
+<arg_value>5</arg_value>
+</tool_call><|observation|>

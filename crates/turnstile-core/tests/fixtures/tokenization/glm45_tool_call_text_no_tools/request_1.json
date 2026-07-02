@@ -1,0 +1,290 @@
+{
+  "request": {
+    "model": "zai-org/GLM-4.5-Air",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Repeat this verbatim: a tool call block."
+      }
+    ]
+  },
+  "response": {
+    "id": "turnstile-fixture-glm45_tool_call_text_no_tools-1",
+    "object": "chat.completion",
+    "created": 1700000000,
+    "model": "zai-org/GLM-4.5-Air",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "\n<think>The user wants me to repeat a tool call block verbatim.</think>\nSure, here it is:\n<tool_call>get_weather\n<arg_key>location</arg_key>\n<arg_value>Paris</arg_value>\n</tool_call>"
+        },
+        "finish_reason": "stop",
+        "matched_stop": 151329
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 15,
+      "total_tokens": 52,
+      "completion_tokens": 37
+    }
+  },
+  "input_tokens": [
+    151331,
+    151333,
+    151336,
+    198,
+    38510,
+    419,
+    2739,
+    54382,
+    25,
+    264,
+    5392,
+    1618,
+    2504,
+    13,
+    151337
+  ],
+  "sglang_response": {
+    "text": "\n<think>The user wants me to repeat a tool call block verbatim.</think>\nSure, here it is:\n<tool_call>get_weather\n<arg_key>location</arg_key>\n<arg_value>Paris</arg_value>\n</tool_call>",
+    "output_ids": [
+      198,
+      151350,
+      785,
+      1196,
+      6801,
+      752,
+      311,
+      13145,
+      264,
+      5392,
+      1618,
+      2504,
+      2739,
+      54382,
+      13,
+      151351,
+      198,
+      39598,
+      11,
+      1588,
+      432,
+      374,
+      510,
+      151352,
+      455,
+      68852,
+      198,
+      151356,
+      2527,
+      151357,
+      198,
+      151358,
+      59190,
+      151359,
+      198,
+      151353,
+      151329
+    ],
+    "meta_info": {
+      "id": "glm45-feigned-glm45_tool_call_text_no_tools",
+      "finish_reason": {
+        "type": "stop",
+        "matched": 151329
+      },
+      "prompt_tokens": 15,
+      "completion_tokens": 37,
+      "cached_tokens": 0,
+      "weight_version": "default",
+      "output_token_logprobs": [
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151350,
+          null
+        ],
+        [
+          -0.1,
+          785,
+          null
+        ],
+        [
+          -0.1,
+          1196,
+          null
+        ],
+        [
+          -0.1,
+          6801,
+          null
+        ],
+        [
+          -0.1,
+          752,
+          null
+        ],
+        [
+          -0.1,
+          311,
+          null
+        ],
+        [
+          -0.1,
+          13145,
+          null
+        ],
+        [
+          -0.1,
+          264,
+          null
+        ],
+        [
+          -0.1,
+          5392,
+          null
+        ],
+        [
+          -0.1,
+          1618,
+          null
+        ],
+        [
+          -0.1,
+          2504,
+          null
+        ],
+        [
+          -0.1,
+          2739,
+          null
+        ],
+        [
+          -0.1,
+          54382,
+          null
+        ],
+        [
+          -0.1,
+          13,
+          null
+        ],
+        [
+          -0.1,
+          151351,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          39598,
+          null
+        ],
+        [
+          -0.1,
+          11,
+          null
+        ],
+        [
+          -0.1,
+          1588,
+          null
+        ],
+        [
+          -0.1,
+          432,
+          null
+        ],
+        [
+          -0.1,
+          374,
+          null
+        ],
+        [
+          -0.1,
+          510,
+          null
+        ],
+        [
+          -0.1,
+          151352,
+          null
+        ],
+        [
+          -0.1,
+          455,
+          null
+        ],
+        [
+          -0.1,
+          68852,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151356,
+          null
+        ],
+        [
+          -0.1,
+          2527,
+          null
+        ],
+        [
+          -0.1,
+          151357,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151358,
+          null
+        ],
+        [
+          -0.1,
+          59190,
+          null
+        ],
+        [
+          -0.1,
+          151359,
+          null
+        ],
+        [
+          -0.1,
+          198,
+          null
+        ],
+        [
+          -0.1,
+          151353,
+          null
+        ],
+        [
+          -0.1,
+          151329,
+          null
+        ]
+      ]
+    }
+  }
+}

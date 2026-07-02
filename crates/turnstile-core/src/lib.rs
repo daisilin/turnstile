@@ -9,6 +9,7 @@ mod image_store;
 mod normalized;
 mod output;
 mod processor;
+mod python_compat;
 mod routed_experts;
 mod server;
 pub mod sglang;
@@ -233,8 +234,9 @@ fn load_tokenizer(model: &str) -> tokenizers::Tokenizer {
 }
 
 fn load_chat_template(model: &str) -> String {
+    let model_path = std::path::PathBuf::from(model);
     let config_path = if is_local_path(model) {
-        std::path::PathBuf::from(model).join("tokenizer_config.json")
+        model_path.join("tokenizer_config.json")
     } else {
         get_hf_model_file(model, "tokenizer_config.json")
     };
@@ -242,10 +244,23 @@ fn load_chat_template(model: &str) -> String {
         std::fs::read_to_string(&config_path).expect("failed to read tokenizer_config.json");
     let config: serde_json::Value =
         serde_json::from_str(&config_str).expect("invalid tokenizer_config.json");
-    config["chat_template"]
-        .as_str()
-        .expect("chat_template not found in tokenizer_config.json")
-        .to_string()
+    if let Some(chat_template) = config["chat_template"].as_str() {
+        return chat_template.to_string();
+    }
+
+    // Some models (e.g. GLM-4.5) ship their chat template as a standalone
+    // chat_template.jinja file instead of embedding it in tokenizer_config.json.
+    let template_path = if is_local_path(model) {
+        model_path.join("chat_template.jinja")
+    } else {
+        get_hf_model_file(model, "chat_template.jinja")
+    };
+    std::fs::read_to_string(&template_path).unwrap_or_else(|e| {
+        panic!(
+            "chat_template not found in tokenizer_config.json and failed to read {}: {e}",
+            template_path.display()
+        )
+    })
 }
 
 fn model_chat_format_for_model(model: &str, template: &str) -> output::ModelChatFormat {

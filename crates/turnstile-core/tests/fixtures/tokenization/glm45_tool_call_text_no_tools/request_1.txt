@@ -1,0 +1,8 @@
+[gMASK]<sop><|user|>
+Repeat this verbatim: a tool call block.<|assistant|>
+<think>The user wants me to repeat a tool call block verbatim.</think>
+Sure, here it is:
+<tool_call>get_weather
+<arg_key>location</arg_key>
+<arg_value>Paris</arg_value>
+</tool_call><|endoftext|>

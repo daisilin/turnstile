@@ -9,3 +9,7 @@ __all__ = [
     "TrainingSequence",
     "TrainingSequencesResponse",
 ]
+
+# Framework adapters live under ``turnstile.adapters`` (e.g.
+# ``turnstile.adapters.slime``) and are imported explicitly by callers, so the
+# base client import never pulls in trainer-specific conversion code.

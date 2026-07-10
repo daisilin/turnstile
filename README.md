@@ -116,7 +116,7 @@ One schema for every backend and every trainer:
 
 Turnstile always sends the group ID as the SGLang Model Gateway routing header. SGLang only uses that header for worker affinity when the request goes through a gateway configured for consistent-hashing routing; direct worker requests and other routing modes ignore it. If a deployment also needs separate SGLang radix-cache namespaces per group, enable `TURNSTILE_SGLANG_GROUP_CACHE_NAMESPACE=true` or `turnstile.Proxy(..., sglang_group_cache_namespace=True)`; this sends the group ID as SGLang's backend-only JSON `extra_key` field. The cache namespace option is disabled by default and requires SGLang v0.5.11 or newer; older releases accepted `extra_key` but did not pass it into scheduler prefix-cache matching. See https://github.com/sgl-project/sglang/pull/23300.
 
-Framework-specific conversion (e.g. SLIME's expected layout) lives in client-side adapters, not in the proxy. The proxy stays small and generic.
+Framework-specific conversion (e.g. SLIME's expected layout) lives in client-side adapters, not in the proxy. The proxy stays small and generic. The first such adapter, [`turnstile.adapters.slime`](python/turnstile/adapters/slime.py), converts a rollout's `TrainingSequence` fragments into SLIME training records; see [docs/openhands-slime-integration.md](docs/openhands-slime-integration.md) for an end-to-end OpenHands → Turnstile → SLIME walkthrough (including the multi-turn advantage-grouping pitfall).
 
 ### R3 MoE routing replay
 
